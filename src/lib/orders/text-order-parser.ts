@@ -700,7 +700,7 @@ export function parseCatalogOrder(
     )
     .sort((a, b) => b.alias.length - a.alias.length);
   const numPattern =
-    '(?:\\d+|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|meia\\s+duzia|uma\\s+duzia)';
+    '(?:\\d+|uma\\s+duzia|meia\\s+duzia|uma|um|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze)';
   for (const { alias, product } of aliases) {
     const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const regex = new RegExp(
@@ -741,17 +741,27 @@ export function parseCatalogOrder(
     }
   }
   matches.sort((a, b) => a.start - b.start);
+  const NON_ITEM_NUMBER_NOUNS =
+    /^(?:minuto|minutos|segundo|segundos|momento|momentos|instante|instantes|pouco|vez|vezes|duvida|duvidas|pergunta|perguntas|coisa|coisas|informacao|informacoes|favor|atendente|humano|pessoa)\b/i;
   const quantityStarts = Array.from(
     normalized.matchAll(
-      new RegExp(`\\b(${numPattern})\\s*(?:x\\s*)?(?:de\\s*)?(?=[a-z])`, 'gi')
+      new RegExp(
+        `\\b(?:\\d+\\s*(?:x\\s*)?(?:de\\s*)?|(?:uma\\s+duzia|meia\\s+duzia|uma|um|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|onze|doze)\\s+(?:x\\s*)?(?:de\\s*)?)(?=[a-z])`,
+        'gi'
+      )
     )
   )
-    .filter(
-      (match) =>
-        !matches.some(
+    .filter((match) => {
+      if (
+        matches.some(
           (range) => match.index! > range.start && match.index! < range.end
         )
-    )
+      ) {
+        return false;
+      }
+      const afterNumber = normalized.slice(match.index! + match[0].length);
+      return !NON_ITEM_NUMBER_NOUNS.test(afterNumber);
+    })
     .map((match) => match.index!);
   const unresolved: string[] = [];
   // Only explicit conversational framing may be discarded before the first span.

@@ -216,7 +216,8 @@ function fixture() {
             };
           if (filters.processing_message_id !== processing)
             return { data: null, error: { message: 'claim mismatch' } };
-          state = structuredClone(payload.state) as OrderDraft;
+          if (payload.state !== undefined)
+            state = structuredClone(payload.state) as OrderDraft;
           draftUpdatedAt = String(payload.updated_at);
           if (payload.processing_message_id === null) processing = null;
           return { data: { id: 'draft-1' }, error: null };
@@ -1197,6 +1198,61 @@ describe('text order pipeline (all external effects mocked)', () => {
       error_detail: expect.stringContaining('catalog unavailable'),
     });
     expect(createOrderWithMercadoPago).not.toHaveBeenCalled();
+
+    // After a local error before any external Meta/payment send, the draft lock
+    // is released so subsequent turns do not hit a permanent 'busy' deadlock.
+    const recovery = await f.turn('2 carne', 'after-local-error');
+    expect(recovery.outcome).toBe('address_requested');
+    expect(recovery.error).toBeUndefined();
+  });
+
+  it('informs available options when a requested flavor is unavailable in menu_items without locking the conversation', async () => {
+    const f = fixture();
+    // Simulate DB returning Carne as unavailable and Calabresa as available
+    vi.mocked(loadOrderCatalog).mockResolvedValue([
+      { id: 'sausage', nome: 'Calabresa', preco: 14, aliases: ['calabresa'] },
+    ]);
+    const baseFrom = f.db.from.bind(f.db);
+    vi.spyOn(f.db, 'from').mockImplementation((table: string) => {
+      if (table === 'menu_items') {
+        const q = {
+          select: () => q,
+          eq: async () => ({
+            data: [
+              {
+                id: 'meat',
+                name: 'Empanada de Carne com Ovos',
+                price: 14,
+                is_available: false,
+              },
+              {
+                id: 'sausage',
+                name: 'Calabresa',
+                price: 14,
+                is_available: true,
+              },
+            ],
+            error: null,
+          }),
+        };
+        return q as unknown as ReturnType<typeof baseFrom>;
+      }
+      return baseFrom(table);
+    });
+
+    const unavailableTurn = await f.turn('2 carne com ovo', 'paused-flavor');
+    expect(unavailableTurn.outcome).toBe('unavailable_items');
+    expect(f.conversationDisabled()).toBe(false);
+    expect(f.messages.at(-1)?.content_text).toContain(
+      'Empanada de Carne com Ovos'
+    );
+    expect(f.messages.at(-1)?.content_text).toContain('Calabresa');
+
+    const followUp = await f.turn('2 calabresa', 'available-flavor');
+    expect(followUp.outcome).toBe('address_requested');
+    expect(f.state().items).toEqual([
+      expect.objectContaining({ id: 'sausage', quantity: 2 }),
+    ]);
   });
 
   it('shows items and total before address, supports retirada with Mercado Pago link without address', async () => {

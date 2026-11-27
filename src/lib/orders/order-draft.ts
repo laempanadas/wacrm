@@ -13,6 +13,9 @@ import {
   type ProductCatalogEntry,
 } from './text-order-parser';
 
+import { STORE_FAQ } from './store-faq-config';
+import { classifyFaq } from './store-faq';
+
 export interface OrderDraft {
   id: string;
   version: number;
@@ -76,6 +79,44 @@ export function orderSummary(draft: OrderDraft): string {
   return `${lines}${commonNotes.length ? `\n📝 Obs. do pedido: ${commonNotes.join('; ')}` : ''}`;
 }
 
+function formatAvailableCatalogPreview(
+  catalog: ProductCatalogEntry[],
+  maxItems = 12
+): string {
+  if (!catalog.length) return '';
+  const shown = catalog
+    .slice(0, maxItems)
+    .map((p) => `• ${p.nome} — R$ ${p.preco.toFixed(2).replace('.', ',')}`);
+  const suffix =
+    catalog.length > maxItems
+      ? `\n...e mais ${catalog.length - maxItems} opções disponíveis!`
+      : '';
+  return `${shown.join('\n')}${suffix}`;
+}
+
+function unavailableReply(
+  unavailableNames: string[],
+  draft: OrderDraft,
+  catalog: ProductCatalogEntry[]
+): string {
+  const namesList = Array.from(new Set(unavailableNames)).join(', ');
+  const header = `No momento estamos sem *${namesList}* disponível no cardápio.`;
+  const preview = formatAvailableCatalogPreview(catalog);
+  const catalogBlock = preview ? `\n\nSabores e itens disponíveis agora:\n${preview}` : '';
+  if (!draft.items.length) {
+    return `${header}${catalogBlock}\n\nQual outro sabor ou item você gostaria de pedir?`;
+  }
+  const itemsText = orderSummary(draft);
+  const total = `Total atual: R$ ${draft.total.toFixed(2).replace('.', ',')}`;
+  const nextStep =
+    draft.stage === 'awaiting_confirmation'
+      ? 'Se quiser fechar assim, responda CONFIRMO O PEDIDO — ou me diga qual item deseja adicionar.'
+      : draft.deliveryKind === 'delivery' || Boolean(draft.deliveryAddress)
+        ? 'Se quiser adicionar outro sabor, é só mandar — ou envie o endereço completo (Rua, Número e Bairro).'
+        : 'Quer escolher outro sabor para completar, ou fechar com *ENTREGA* (frete *GRÁTIS*) ou *RETIRADA*?';
+  return `${header}\n\nSeu pedido até agora:\n${itemsText}\n${total}${catalogBlock}\n\n${nextStep}`;
+}
+
 function summaryReply(draft: OrderDraft, previous: OrderDraft): string {
   const itemsText = orderSummary(draft);
   const summary = `La Empanadas — Resumo do pedido\n${itemsText}`;
@@ -112,7 +153,8 @@ export function advanceOrderDraft(
   previous: OrderDraft,
   text: string,
   catalog: ProductCatalogEntry[],
-  savedAddress?: string | null
+  savedAddress?: string | null,
+  unavailableCatalog: ProductCatalogEntry[] = []
 ): DraftTransition {
   const input = normalized(text);
   const confirms = /^(?:confirmo(?: o pedido)?|confirmar pedido|sim)$/.test(
@@ -144,6 +186,10 @@ export function advanceOrderDraft(
   // must still be preserved for review, never discarded as small talk.
   const conversationalInput = input.replace(/[.!?]+$/, '').trim();
   let conversationalReply: string | undefined;
+  const hasModificationOrNoteToken =
+    /\d|\b(?:sem|com|bem|mal|assad[ao]s?|pimentao|cebola|oregano|molho|separad[ao]s?|caprich|troc|substitu|remov|retir|tir|alter|corrig|mud|cancel|rua|av|avenida|alameda|travessa|estrada|rodovia|pluxee|na entrega)\b/.test(
+      conversationalInput
+    );
   if (
     !parsed.hasItems &&
     !parsed.unresolved?.length &&
@@ -169,6 +215,35 @@ export function advanceOrderDraft(
       )
     )
       conversationalReply = 'Certo! Seu pedido está salvo.';
+    else if (
+      previous.stage !== 'needs_human' &&
+      !hasModificationOrNoteToken
+    ) {
+      const faqIntent = classifyFaq(text);
+      if (faqIntent === 'como_pagar' && STORE_FAQ.como_pagar) {
+        conversationalReply = STORE_FAQ.como_pagar;
+      } else if (
+        faqIntent === 'taxa_entrega' &&
+        STORE_FAQ.taxa_entrega
+      ) {
+        conversationalReply = STORE_FAQ.taxa_entrega;
+      } else if (
+        /^(?:quais?(?: sao)? os sabores|quais? sabores(?: voces)? tem|o que(?: voces)? tem|qual(?: o)? cardapio|manda o cardapio|ver cardapio|tem quais empanadas|quais opcoes)/.test(
+          conversationalInput
+        )
+      ) {
+        const preview = formatAvailableCatalogPreview(catalog);
+        conversationalReply = preview
+          ? `Esses são os itens disponíveis no momento:\n${preview}\nSeu pedido atual continua salvo.`
+          : 'Seu pedido atual continua salvo! Qual sabor ou item gostaria de conferir?';
+      } else if (
+        /^(?:tudo bem|td bem|como vai|um momento|so um minuto|so um segundo|calma(?: ai)?|ja (?:mando|envio)|aguarde|espera ai)$/.test(
+          conversationalInput
+        )
+      ) {
+        conversationalReply = 'Sem pressa! Seu pedido continua salvo por aqui.';
+      }
+    }
   }
   const isCorrection = /^na verdade\b/.test(input);
   const hadItems = draft.items.length > 0;
@@ -210,6 +285,7 @@ export function advanceOrderDraft(
     !naturalChange &&
     !conversationalReply &&
     /\b(?:nao|troque|substitua|remova|retire|tire|cancele)\b/.test(input);
+  const turnUnavailableNames: string[] = [];
   if (removeLine) {
     const index = Number(removeLine[1]) - 1;
     if (index < 0 || index >= draft.items.length)
@@ -287,7 +363,21 @@ export function advanceOrderDraft(
         } else draft.items.push(item);
       }
     }
-    draft.unresolved.push(...(parsed.unresolved ?? []));
+    for (const clause of parsed.unresolved ?? []) {
+      if (unavailableCatalog.length) {
+        const pausedMatch = parseCatalogOrder(clause, unavailableCatalog);
+        if (
+          pausedMatch.hasItems &&
+          (!pausedMatch.unresolved || pausedMatch.unresolved.length === 0)
+        ) {
+          for (const matchedItem of pausedMatch.items) {
+            turnUnavailableNames.push(matchedItem.title);
+          }
+          continue;
+        }
+      }
+      draft.unresolved.push(clause);
+    }
     draft.version += 1;
   }
   if (parsed.orderNotes?.length) {
@@ -377,34 +467,45 @@ export function advanceOrderDraft(
   const isReadyForConfirmation =
     draft.deliveryKind === 'retirada' ||
     isCompleteDeliveryAddress(draft.deliveryAddress || '');
+  const hasReviewNotes = draft.items.some(
+    (item) => item.notes && classifyItemNotes(item.notes) === 'review'
+  );
+  const onlyUnavailableFailure =
+    turnUnavailableNames.length > 0 &&
+    !draft.unresolved.length &&
+    !hasReviewNotes &&
+    previous.stage !== 'needs_human';
   draft.stage =
-    !draft.items.length ||
     draft.unresolved.length ||
-    draft.items.some(
-      (item) => item.notes && classifyItemNotes(item.notes) === 'review'
-    ) ||
-    previous.stage === 'needs_human'
+    hasReviewNotes ||
+    previous.stage === 'needs_human' ||
+    (!draft.items.length && !onlyUnavailableFailure)
       ? 'needs_human'
-      : isReadyForConfirmation
-        ? 'awaiting_confirmation'
-        : 'awaiting_address';
+      : !draft.items.length
+        ? 'collecting'
+        : isReadyForConfirmation
+          ? 'awaiting_confirmation'
+          : 'awaiting_address';
   const checkout =
     confirms &&
     previous.stage === 'awaiting_confirmation' &&
     draft.stage === 'awaiting_confirmation' &&
     draft.version === previous.version &&
-    draft.items.length > 0;
+    draft.items.length > 0 &&
+    turnUnavailableNames.length === 0;
   const reply =
-    conversationalReply &&
-    draft.stage !== 'needs_human' &&
-    previous.version === draft.version
-      ? `${conversationalReply} ${
-          draft.stage === 'awaiting_address'
-            ? draft.deliveryKind === 'delivery' || Boolean(draft.deliveryAddress)
-              ? 'Por favor, envie o endereço completo (Rua, Número e Bairro).'
-              : 'Responda ENTREGA (frete GRÁTIS) ou RETIRADA (Av. Industrial, 750), ou envie o endereço completo (Rua, Número e Bairro).'
-            : 'Para gerar o pagamento, responda CONFIRMO O PEDIDO, ou envie uma correção.'
-        }`
-      : summaryReply(draft, previous);
+    onlyUnavailableFailure && turnUnavailableNames.length > 0
+      ? unavailableReply(turnUnavailableNames, draft, catalog)
+      : conversationalReply &&
+          draft.stage !== 'needs_human' &&
+          previous.version === draft.version
+        ? `${conversationalReply} ${
+            draft.stage === 'awaiting_address'
+              ? draft.deliveryKind === 'delivery' || Boolean(draft.deliveryAddress)
+                ? 'Por favor, envie o endereço completo (Rua, Número e Bairro).'
+                : 'Responda ENTREGA (frete GRÁTIS) ou RETIRADA (Av. Industrial, 750), ou envie o endereço completo (Rua, Número e Bairro).'
+              : 'Para gerar o pagamento, responda CONFIRMO O PEDIDO, ou envie uma correção.'
+          }`
+        : summaryReply(draft, previous);
   return { draft, checkout, reply };
 }

@@ -203,5 +203,12 @@ describe('text-order-parser', () => {
       expect(negated.deliveryKind).toBeUndefined();
       expect(negated.requiresKitchenReview).toBe(true);
     });
+
+    it('does not treat Portuguese conversational phrases like "só um minuto" or "uma dúvida" as order quantities', () => {
+      expect(hasOrderIntent('só um minuto')).toBe(false);
+      expect(hasOrderIntent('tenho uma dúvida')).toBe(false);
+      expect(parseTextOrder('só um minuto').unresolved).toEqual([]);
+      expect(parseTextOrder('2 carne').unresolved).toEqual([]);
+    });
   });
 });

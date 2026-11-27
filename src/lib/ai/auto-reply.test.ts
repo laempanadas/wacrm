@@ -251,7 +251,7 @@ describe('dispatchInboundToAiReply — eligibility gates', () => {
   });
 
   it.each(['human_active', 'technical_error'] as const)(
-    'auto-resumes %s pause after 30 minutes and sends welcome + menu for "ola"',
+    'auto-resumes %s pause after 30 minutes and lets AI reply to "ola"',
     async (reason) => {
       const expired = new Date(Date.now() - 60_000).toISOString();
       h.state.handoffDecision = { blocked: false, resumed: true };
@@ -269,6 +269,10 @@ describe('dispatchInboundToAiReply — eligibility gates', () => {
       h.buildConversationContext.mockResolvedValue([
         { role: 'user', content: 'ola' },
       ]);
+      h.generateReply.mockResolvedValue({
+        text: 'Boa noite! Bem-vindo à La Empanadas!',
+        handoff: false,
+      });
 
       await dispatchInboundToAiReply(ARGS);
 
@@ -281,14 +285,29 @@ describe('dispatchInboundToAiReply — eligibility gates', () => {
           p_new_order: false,
         }),
       });
+      expect(h.generateReply).toHaveBeenCalledOnce();
       expect(h.engineSendText).toHaveBeenCalledWith(
         expect.objectContaining({
-          text: expect.stringContaining('La Empanadas Argentinas'),
+          text: 'Boa noite! Bem-vindo à La Empanadas!',
         })
       );
-      expect(h.generateReply).not.toHaveBeenCalled();
     }
   );
+
+  it('uses fast-path fallback template only when the AI provider fails on a common greeting', async () => {
+    h.buildConversationContext.mockResolvedValue([
+      { role: 'user', content: 'ola' },
+    ]);
+    h.generateReply.mockRejectedValueOnce(new Error('Anthropic timeout'));
+
+    await dispatchInboundToAiReply(ARGS);
+
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: expect.stringContaining('La Empanadas Argentinas'),
+      })
+    );
+  });
 
   it('keeps manual and open-checkout payment_review permanently blocked even after 30 minutes', async () => {
     const expired = new Date(Date.now() - 60_000).toISOString();

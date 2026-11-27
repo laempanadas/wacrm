@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { correctFlowCheckout } from '@/lib/flows/checkout-consent';
 import { hasOrderIntent, isCompleteDeliveryAddress } from './text-order-parser';
 import { loadOrderCatalog } from './order-catalog';
+import { loadUnavailableMenuEntries } from './unavailable-menu';
 import { groundCatalogOrder } from '@/lib/flows/catalog-order';
 import { hasValidatedQuantifiedOrderIntent } from './order-intent';
 import {
@@ -64,6 +65,7 @@ export interface TextOrderFlowResult {
     | 'payment_resent'
     | 'payment_already_created'
     | 'faq_answered'
+    | 'unavailable_items'
     | 'bot_resumed'
     | 'needs_human'
     | 'duplicate';
@@ -417,6 +419,7 @@ export async function processFreeTextOrderInbound(
   let ownsTurn = false;
   let catalogRunOwnsTurn = false;
   let outboundAcceptedInTurn = false;
+  let checkoutAttemptedInTurn = false;
   const markOutboundAccepted = () => {
     outboundAcceptedInTurn = true;
   };
@@ -641,6 +644,10 @@ export async function processFreeTextOrderInbound(
       };
     }
     const catalog = await loadOrderCatalog(db, ctx.accountId);
+    const unavailableCatalog = await loadUnavailableMenuEntries(
+      db,
+      ctx.accountId
+    );
     const savedAddress = await getSavedCustomerAddress(
       db,
       ctx.accountId,
@@ -650,7 +657,8 @@ export async function processFreeTextOrderInbound(
       previous,
       newOrderText(ctx.inboundText),
       catalog,
-      savedAddress
+      savedAddress,
+      unavailableCatalog
     );
     const draft = transition.draft;
     if (
@@ -676,6 +684,7 @@ export async function processFreeTextOrderInbound(
       nomeCliente: customerName,
     });
     if (transition.checkout) {
+      checkoutAttemptedInTurn = true;
       const reference = `TEXT-${draft.id}-${draft.version}`;
       const result = await createOrderWithMercadoPago(
         { accountId: ctx.accountId, userId: ctx.userId },
@@ -740,9 +749,11 @@ export async function processFreeTextOrderInbound(
         ? 'order_created'
         : draft.stage === 'needs_human' || draft.stage === 'payment_created'
           ? 'needs_human'
-          : draft.stage === 'awaiting_address'
-            ? 'address_requested'
-            : 'confirmation_requested',
+          : draft.stage === 'collecting'
+            ? 'unavailable_items'
+            : draft.stage === 'awaiting_address'
+              ? 'address_requested'
+              : 'confirmation_requested',
     };
   } catch (error) {
     const message = extractErrorMessage(error);
@@ -752,6 +763,27 @@ export async function processFreeTextOrderInbound(
       inboundMessageId: ctx.inboundMessageId,
       error: message,
     });
+    // Only release the durable draft lock when no external side effect (Meta
+    // send or payment checkout) was attempted; otherwise keep locked for
+    // human reconciliation.
+    if (ownsTurn && !outboundAcceptedInTurn && !checkoutAttemptedInTurn) {
+      try {
+        await db
+          .from('order_drafts')
+          .update({
+            processing_message_id: null,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('account_id', ctx.accountId)
+          .eq('conversation_id', ctx.conversationId)
+          .eq('processing_message_id', ctx.inboundMessageId);
+      } catch (releaseError) {
+        console.error(
+          '[text-order-flow] failed to release turn lock:',
+          releaseError
+        );
+      }
+    }
     // Fail closed: no LLM/legacy payment fallback and no automatic uncertain-effect retry.
     await recordOrderInboundError(db, {
       accountId: ctx.accountId,

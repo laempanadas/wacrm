@@ -508,4 +508,57 @@ describe('structured order draft', () => {
     expect(confirmed.draft.items[0].quantity).toBe(2);
     expect(confirmed.draft.total).toBe(28);
   });
+  it('informs the customer about paused catalog items without falling into needs_human', () => {
+    const unavailable = [
+      {
+        id: 'meat',
+        nome: 'Empanada de Carne com Ovos',
+        preco: 14,
+        aliases: ['carne com ovos', 'carne com ovo', 'carne'],
+      },
+    ];
+    const activeOnly = [catalog[1]]; // only Calabresa available
+    const missed = advanceOrderDraft(
+      initial(),
+      '2 carne com ovo',
+      activeOnly,
+      null,
+      unavailable
+    );
+    expect(missed.draft.stage).toBe('collecting');
+    expect(missed.draft.unresolved).toEqual([]);
+    expect(missed.checkout).toBe(false);
+    expect(missed.reply).toContain('Empanada de Carne com Ovos');
+    expect(missed.reply).toContain('Calabresa');
+
+    // Also works mid-cart without dropping existing items
+    const existing = advanceOrderDraft(
+      missed.draft,
+      '2 calabresa',
+      activeOnly,
+      null,
+      unavailable
+    );
+    expect(existing.draft.stage).toBe('awaiting_address');
+    const mixedAdd = advanceOrderDraft(
+      existing.draft,
+      '1 carne',
+      activeOnly,
+      null,
+      unavailable
+    );
+    expect(mixedAdd.draft.stage).toBe('awaiting_address');
+    expect(mixedAdd.draft.unresolved).toEqual([]);
+    expect(mixedAdd.reply).toContain('Empanada de Carne com Ovos');
+    expect(mixedAdd.reply).toContain('2x Calabresa');
+  });
+  it('answers mid-order menu and small-talk questions without escalating to human review', () => {
+    const first = advanceOrderDraft(initial(), '2 carne', catalog).draft;
+    for (const q of ['quais sabores tem?', 'como pagar?', 'só um minuto']) {
+      const next = advanceOrderDraft(first, q, catalog);
+      expect(next.draft.stage).toBe('awaiting_address');
+      expect(next.draft.unresolved).toEqual([]);
+      expect(next.checkout).toBe(false);
+    }
+  });
 });

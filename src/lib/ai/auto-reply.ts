@@ -235,65 +235,46 @@ export async function dispatchInboundToAiReply(
 
     const latestText = latestUserMessage(messages);
 
-    // FEATURE: Camada zero-token (Fast Path)
-    // Antes de chamar a LLM, tenta combinar perguntas frequentes (cardápio, horário, pix)
-    // Economiza tokens e reduz latência em ~90% para respostas determinísticas.
-    const fastPathResult = checkZeroTokenMatch(latestText);
-    if (fastPathResult.matched && fastPathResult.response) {
-      console.log('[ai auto-reply] zero-token match', {
-        accountId,
-        conversationId,
-        pattern: latestText.substring(0, 50),
-      });
-
-      // Resposta determinística — não gasta tokens da LLM
-      const text = fastPathResult.response;
-      await engineSendText({
-        accountId,
-        userId: configOwnerUserId,
-        conversationId,
-        contactId,
-        text,
-      });
-      // Incrementa o contador de respostas da IA mesmo para fast-path
-      // (resposta automática é resposta automática)
-      const { data: claimed, error: claimErr } = await db.rpc(
-        'claim_ai_reply_slot',
-        {
-          conversation_id: conversationId,
-          max_replies: config.autoReplyMaxPerConversation,
-        }
-      );
-      if (claimErr || claimed !== true) {
-        console.log(
-          '[ai auto-reply] failed to claim reply slot for zero-token match',
-          { claimErr }
-        );
-      }
-      return;
-    }
-
-    // Ground the reply in the account's knowledge base (best-effort).
-    const knowledge = await retrieveKnowledge(
-      db,
-      accountId,
-      config,
-      latestText
-    );
+    // Ground the reply in live menu availability + the account's knowledge base.
+    const [knowledge, menuSummary] = await Promise.all([
+      retrieveKnowledge(db, accountId, config, latestText),
+      loadMenuSummaryForAi(db, accountId),
+    ]);
+    const groundedKnowledge = menuSummary
+      ? [menuSummary, ...knowledge]
+      : knowledge;
 
     const systemPrompt =
       buildSystemPrompt({
         userPrompt: config.systemPrompt,
         mode: 'auto_reply',
-        knowledge,
+        knowledge: groundedKnowledge,
       }) +
       '\n\nPayment control: when an existing confirmed order total is explicitly available, you may append exactly one [TOTAL:xxx.xx] using positive BRL with two decimal digits and no spaces. This is only a validation request, never authorization or proof of payment. Never invent totals, checkout URLs, items, address or customer consent. For missing items, address or confirmation, ask one clarifying question instead of handing off solely for missing order information. Never mark payment as approved from customer prose. The server alone validates and sends the real payment button.';
 
-    const { text, handoff } = await generateReply({
-      config,
-      systemPrompt,
-      messages,
-    });
+    let text: string;
+    let handoff: boolean;
+    try {
+      const generated = await generateReply({
+        config,
+        systemPrompt,
+        messages,
+      });
+      text = generated.text;
+      handoff = generated.handoff;
+    } catch (genErr) {
+      const fallback = checkZeroTokenMatch(latestText);
+      if (fallback.matched && fallback.response) {
+        console.warn(
+          '[ai auto-reply] provider failed, using resilient template fallback:',
+          genErr instanceof Error ? genErr.message : genErr
+        );
+        text = fallback.response;
+        handoff = false;
+      } else {
+        throw genErr;
+      }
+    }
 
     const totalControl = parseAiTotal(text);
     if (totalControl.kind === 'none' && (handoff || !totalControl.text)) {
@@ -382,5 +363,53 @@ export async function dispatchInboundToAiReply(
     });
   } catch (err) {
     console.error('[ai auto-reply] dispatch failed:', err);
+  }
+}
+
+async function loadMenuSummaryForAi(
+  db: ReturnType<typeof supabaseAdmin>,
+  accountId: string
+): Promise<string | null> {
+  try {
+    const res = await db
+      .from('menu_items')
+      .select('name, price, is_available')
+      .eq('account_id', accountId);
+    const raw = (res as { data?: unknown } | null)?.data;
+    if (!Array.isArray(raw) || raw.length === 0) return null;
+
+    const rows = raw as Array<{
+      name?: unknown;
+      price?: unknown;
+      is_available?: unknown;
+    }>;
+    const available = rows
+      .filter(
+        (r) =>
+          typeof r.name === 'string' &&
+          r.is_available === true &&
+          Number.isFinite(Number(r.price)) &&
+          Number(r.price) > 0
+      )
+      .map(
+        (r) =>
+          `- ${String(r.name)}: R$ ${Number(r.price).toFixed(2).replace('.', ',')}`
+      );
+    const unavailable = rows
+      .filter((r) => typeof r.name === 'string' && r.is_available === false)
+      .map((r) => `- ${String(r.name)} (INDISPONÍVEL no momento)`);
+
+    const sections: string[] = [];
+    if (available.length) {
+      sections.push(`Cardápio oficial disponível agora:\n${available.join('\n')}`);
+    }
+    if (unavailable.length) {
+      sections.push(
+        `Itens temporariamente pausados/indisponíveis (NÃO aceitar pedidos destes itens):\n${unavailable.join('\n')}`
+      );
+    }
+    return sections.length ? sections.join('\n\n') : null;
+  } catch {
+    return null;
   }
 }

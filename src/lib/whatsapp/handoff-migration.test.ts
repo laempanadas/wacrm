@@ -42,6 +42,9 @@ beforeAll(async () => {
       'utf8'
     )
   );
+  await db.exec(
+    readFileSync('supabase/migrations/046_unlock_stale_order_drafts.sql', 'utf8')
+  );
 }, 30000);
 afterAll(async () => {
   await db?.close();
@@ -327,6 +330,56 @@ describe('handoff migration on real in-memory Postgres', () => {
         )
       ).rows
     ).toEqual([{ meta_message_id: 'new-message', status: 'blocked' }]);
+  });
+  it('reclaims a failed or timed-out orphan turn lock when no outbox/checkout exists, while keeping uncertain checkouts locked', async () => {
+    const state = { id: contact, version: 2, stage: 'collecting' };
+    await db.query(
+      "INSERT INTO order_inbound_events(account_id,meta_message_id,conversation_id,raw_text,status) VALUES($1,'failed-msg',$2,'2 carne','failed')",
+      [account, conversation]
+    );
+    await db.query(
+      "INSERT INTO order_drafts(account_id,conversation_id,state,processing_message_id,updated_at) VALUES($1,$2,$3,'failed-msg',now())",
+      [account, conversation, state]
+    );
+
+    const reclaimedFailed = await db.query<{ result: { outcome: string } }>(
+      'SELECT claim_order_turn($1,$2,$3,$4,$5) AS result',
+      [account, conversation, contact, 'recovery-msg', '2 carne']
+    );
+    expect(reclaimedFailed.rows[0].result.outcome).toBe('claimed');
+
+    // Backdate recovery-msg > 5m in processing state without any outbox/checkout
+    await db.query(
+      "UPDATE order_drafts SET updated_at = now() - interval '6 minutes' WHERE account_id=$1 AND conversation_id=$2",
+      [account, conversation]
+    );
+    const reclaimedTimeout = await db.query<{ result: { outcome: string } }>(
+      'SELECT claim_order_turn($1,$2,$3,$4,$5) AS result',
+      [account, conversation, contact, 'after-timeout', '2 carne']
+    );
+    expect(reclaimedTimeout.rows[0].result.outcome).toBe('claimed');
+    expect(
+      (
+        await db.query<{ status: string }>(
+          "SELECT status FROM order_inbound_events WHERE meta_message_id='recovery-msg'"
+        )
+      ).rows[0].status
+    ).toBe('failed');
+
+    // If an uncertain outbox claim exists, never reclaim even after >5m
+    await db.query(
+      "UPDATE order_drafts SET updated_at = now() - interval '10 minutes' WHERE account_id=$1 AND conversation_id=$2",
+      [account, conversation]
+    );
+    await db.query(
+      "INSERT INTO order_message_outbox(account_id,conversation_id,effect_key,status,payload) VALUES($1,$2,'uncertain-send','uncertain','{}')",
+      [account, conversation]
+    );
+    const blockedUncertain = await db.query<{ result: { outcome: string } }>(
+      'SELECT claim_order_turn($1,$2,$3,$4,$5) AS result',
+      [account, conversation, contact, 'blocked-by-outbox', '2 carne']
+    );
+    expect(blockedUncertain.rows[0].result.outcome).toBe('busy');
   });
   it('does not let a completed payment pause block a new clear order without an active human', async () => {
     const state = { id: contact, version: 2, stage: 'payment_created' };

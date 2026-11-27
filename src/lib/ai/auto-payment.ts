@@ -78,7 +78,12 @@ export async function resolveAiPayment(
       return clarify(
         'Quais itens e quantidades você deseja pedir? Depois conferimos o endereço e o resumo antes de gerar o pagamento. Nenhuma cobrança foi criada.'
       );
-    if (!isCompleteDeliveryAddress(draft.deliveryAddress || ''))
+    const deliveryKind =
+      draft.deliveryKind === 'retirada' ? 'retirada' : 'delivery';
+    if (
+      deliveryKind !== 'retirada' &&
+      !isCompleteDeliveryAddress(draft.deliveryAddress || '')
+    )
       return clarify(
         'Para conferir o pedido, envie o endereço completo: rua, número e bairro. Nenhuma nova cobrança foi criada.'
       );
@@ -141,8 +146,9 @@ export async function resolveAiPayment(
         unitPrice: item.unitPrice,
         description: item.notes,
       })),
-      delivery_kind: 'delivery',
-      delivery_address: draft.deliveryAddress ?? '',
+      delivery_kind: deliveryKind,
+      delivery_address:
+        deliveryKind === 'retirada' ? '' : (draft.deliveryAddress ?? ''),
       observations: '',
     });
     if (!order.payment_fingerprint || order.payment_fingerprint !== fingerprint)

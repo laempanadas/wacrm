@@ -119,6 +119,43 @@ describe('AI total control', () => {
     });
     expect(h.link).toHaveBeenCalledWith(order);
   });
+  it('supports canonical payment resend for pickup (retirada) orders without a delivery address', async () => {
+    const draft = {
+      id: 'draft-pickup',
+      version: 2,
+      stage: 'payment_created',
+      paymentReference: 'PICKUP-REF',
+      deliveryKind: 'retirada',
+      total: 28,
+      items: [{ id: 'sku', title: 'Empanada', quantity: 2, unitPrice: 14 }],
+      unresolved: [],
+    };
+    const order = {
+      id: 'order-pickup',
+      account_id: 'account',
+      contact_id: 'contact',
+      external_reference: 'PICKUP-REF',
+      preference_id: 'pref-pickup',
+      payment_url: 'https://www.mercadopago.com.br/checkout/same',
+      status: 'pending',
+      total: 28,
+      payment_fingerprint: openPaymentFingerprint({
+        items: draft.items,
+        delivery_kind: 'retirada',
+        delivery_address: '',
+        observations: '',
+      }),
+    };
+    const { db } = database({ order_drafts: { state: draft }, orders: order });
+    const result = await resolveAiPayment(db, scope, 2800);
+    expect(result).toEqual({
+      kind: 'payment',
+      url: order.payment_url,
+      reference: 'PICKUP-REF',
+      cents: 2800,
+    });
+    expect(h.link).toHaveBeenCalledWith(order);
+  });
   it.each([
     ['no cart', null],
     ['empty cart', { items: [] }],
