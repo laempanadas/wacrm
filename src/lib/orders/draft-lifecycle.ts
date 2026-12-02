@@ -1,4 +1,5 @@
 import { parseTextOrder } from './text-order-parser';
+import { normalizeSiteOrderText } from './site-order-parser';
 import type { OrderDraft } from './order-draft';
 
 export function isExplicitNewOrder(text: string): boolean {
@@ -8,7 +9,7 @@ export function isExplicitNewOrder(text: string): boolean {
 }
 
 export function newOrderText(text: string): string {
-  return isExplicitNewOrder(text)
+  const stripped = isExplicitNewOrder(text)
     ? text
         .trim()
         .replace(
@@ -16,6 +17,7 @@ export function newOrderText(text: string): string {
           ''
         )
     : text;
+  return normalizeSiteOrderText(stripped);
 }
 
 export function shouldStartNewDraft(

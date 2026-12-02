@@ -1,4 +1,9 @@
-import { AiError, type ChatMessage } from '../types';
+import {
+  AiError,
+  type AiToolDefinition,
+  type AiToolHandler,
+  type ChatMessage,
+} from '../types';
 
 // ============================================================
 // Bits shared by the OpenAI + Anthropic adapters.
@@ -10,6 +15,8 @@ export interface ProviderArgs {
   systemPrompt: string;
   messages: ChatMessage[];
   timeoutMs: number;
+  tools?: AiToolDefinition[];
+  onToolCall?: AiToolHandler;
 }
 
 /** Map a fetch rejection (timeout / DNS / offline) to a typed AiError. */

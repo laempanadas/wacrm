@@ -7,6 +7,7 @@ import {
 } from '@/lib/rate-limit';
 import { loadAiConfig } from '@/lib/ai/config';
 import { retrieveKnowledge } from '@/lib/ai/knowledge';
+import { loadMenuSummaryForAi } from '@/lib/ai/menu-summary';
 import { generateReply } from '@/lib/ai/generate';
 import { buildSystemPrompt } from '@/lib/ai/defaults';
 import { latestUserMessage } from '@/lib/ai/query';
@@ -82,16 +83,17 @@ export async function POST(request: Request) {
       );
     }
 
-    const knowledge = await retrieveKnowledge(
-      supabase,
-      accountId,
-      config,
-      latestUserMessage(messages)
-    );
+    const [knowledge, menuSummary] = await Promise.all([
+      retrieveKnowledge(supabase, accountId, config, latestUserMessage(messages)),
+      loadMenuSummaryForAi(supabase, accountId),
+    ]);
+    const groundedKnowledge = menuSummary
+      ? [menuSummary, ...knowledge]
+      : knowledge;
     const systemPrompt = buildSystemPrompt({
       userPrompt: config.systemPrompt,
       mode: 'auto_reply',
-      knowledge,
+      knowledge: groundedKnowledge,
     });
 
     const { text, handoff } = await generateReply({

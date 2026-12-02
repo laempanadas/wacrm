@@ -47,6 +47,7 @@ export async function GET(request: Request) {
 
   const admin = supabaseAdmin();
   const now = new Date();
+  let swept = 0;
 
   // Pull all currently-active runs along with their parent flow's
   // fallback_policy. Joined in one query — the small set of active
@@ -62,7 +63,6 @@ export async function GET(request: Request) {
     console.error('[flows-cron] active-run scan failed:', error.message);
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
-  if (!runs?.length) return NextResponse.json({ swept: 0 });
 
   type Row = {
     id: string;
@@ -73,8 +73,7 @@ export async function GET(request: Request) {
     flows: { fallback_policy: unknown } | { fallback_policy: unknown }[] | null;
   };
 
-  let swept = 0;
-  for (const r of runs as Row[]) {
+  for (const r of (runs ?? []) as Row[]) {
     const flowsField = Array.isArray(r.flows) ? r.flows[0] : r.flows;
     const policy = resolveFallbackPolicy(flowsField?.fallback_policy ?? null);
     const lastAdvanced = new Date(r.last_advanced_at);
@@ -109,5 +108,64 @@ export async function GET(request: Request) {
     }
   }
 
-  return NextResponse.json({ swept });
+  const reopened = await reopenExpiredConversations(admin, now);
+  return NextResponse.json({ swept, reopened });
+}
+
+/**
+ * Reopen conversations whose 30-minute recoverable pause (`human_active`,
+ * `technical_error`, `order_review`, or closed-order `payment_review`) already
+ * expired without waiting for the next customer message. `handle_conversation_handoff`
+ * enforces active-human and open-checkout checks atomically.
+ */
+async function reopenExpiredConversations(
+  admin: ReturnType<typeof supabaseAdmin>,
+  now: Date
+): Promise<number> {
+  try {
+    const { data: expiredRows, error } = await admin
+      .from('conversations')
+      .select('id, account_id, contact_id, bot_pause_reason')
+      .eq('ai_autoreply_disabled', true)
+      .in('bot_pause_reason', [
+        'human_active',
+        'technical_error',
+        'order_review',
+        'payment_review',
+      ])
+      .lte('bot_resume_after', now.toISOString())
+      .limit(100);
+
+    if (error || !Array.isArray(expiredRows) || expiredRows.length === 0) {
+      return 0;
+    }
+
+    let reopened = 0;
+    for (const row of expiredRows) {
+      if (!row.account_id || !row.id || !row.contact_id) continue;
+      const { data: decision, error: rpcError } = await admin.rpc(
+        'handle_conversation_handoff',
+        {
+          p_account_id: row.account_id,
+          p_conversation_id: row.id,
+          p_contact_id: row.contact_id,
+          p_request: false,
+          p_reason: row.bot_pause_reason ?? 'human_active',
+          p_resume: false,
+          p_new_order: false,
+        }
+      );
+      if (
+        !rpcError &&
+        decision &&
+        (decision as { resumed?: boolean }).resumed === true
+      ) {
+        reopened += 1;
+      }
+    }
+    return reopened;
+  } catch (err) {
+    console.error('[flows-cron] expired pause sweep failed:', err);
+    return 0;
+  }
 }

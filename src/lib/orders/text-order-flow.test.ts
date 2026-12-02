@@ -1191,7 +1191,7 @@ describe('text order pipeline (all external effects mocked)', () => {
     expect(result.error).toContain('catalog unavailable');
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(f.messages.at(-1)?.content_text).toBe(
-      'Tivemos uma instabilidade técnica no atendimento automático.\nUm atendente já vai te responder.'
+      'Recebi sua mensagem! Já vou te passar para a equipe confirmar.'
     );
     expect(f.events.get('items')).toMatchObject({
       status: 'failed',
@@ -1335,5 +1335,42 @@ describe('text order pipeline (all external effects mocked)', () => {
         deliveryAddress: undefined,
       })
     );
+  });
+
+  it('handles empty menu_items catalog safely without placing an order or creating invalid checkouts', async () => {
+    const f = fixture();
+    vi.mocked(loadOrderCatalog).mockResolvedValueOnce([]);
+    const result = await f.turn('2 carne', 'empty-menu-items');
+    // When menu_items is empty in DB, the flow handles it safely: no order or checkout is created
+    expect(result.handled).toBe(true);
+    expect(createOrderWithMercadoPago).not.toHaveBeenCalled();
+    // The items cannot be confirmed or checked out
+    expect(f.state()?.stage).not.toBe('payment_created');
+  });
+
+  it('transitions existing draft to needs_human if menu_items becomes empty during revalidation', async () => {
+    const f = fixture();
+    f.seedDraft({
+      id: 'draft-1',
+      version: 0,
+      items: [
+        {
+          id: 'meat',
+          title: 'Carne',
+          quantity: 2,
+          unitPrice: 14,
+          totalPrice: 28,
+        },
+      ],
+      unresolved: [],
+      stage: 'awaiting_address',
+      total: 28,
+    });
+    vi.mocked(loadOrderCatalog).mockResolvedValueOnce([]);
+    const result = await f.turn('Rua Flores, 10 Centro', 'address-turn-empty-catalog');
+    expect(result.handled).toBe(true);
+    expect(result.outcome).toBe('needs_human');
+    expect(f.state().unresolved).toContain('Item indisponível no catálogo: Carne');
+    expect(createOrderWithMercadoPago).not.toHaveBeenCalled();
   });
 });

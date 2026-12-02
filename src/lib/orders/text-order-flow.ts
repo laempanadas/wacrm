@@ -55,6 +55,13 @@ export interface TextOrderFlowContext {
   inboundTimestamp: string;
   phoneNumberId: string;
   accessToken: string;
+  /**
+   * When true (AI attendant active in webhook), keep deterministic guards for
+   * duplicates, handoffs, active catalog flows, payment_created orders, and
+   * explicit checkout confirmations (`CONFIRMO O PEDIDO`), while letting
+   * conversational order-building route through AI tool-calling first.
+   */
+  deferToAiAttendant?: boolean;
 }
 export interface TextOrderFlowResult {
   handled: boolean;
@@ -73,7 +80,7 @@ export interface TextOrderFlowResult {
 }
 
 export const TECHNICAL_ERROR_CUSTOMER_NOTICE =
-  'Tivemos uma instabilidade técnica no atendimento automático.';
+  'Recebi sua mensagem! Já vou te passar para a equipe confirmar.';
 
 function extractErrorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -169,14 +176,15 @@ async function handoff(
     messageId: ctx.inboundMessageId,
     reason,
     send: async (key, text) => {
-      if (summary !== undefined)
-        await sendAndRecord(
-          ctx,
-          key,
-          summary ? `${summary}\n${text}` : text,
-          undefined,
-          onMetaAccepted
-        );
+      if (summary !== undefined) {
+        const body =
+          reason === 'technical_error'
+            ? summary || text
+            : summary
+              ? `${summary}\n${text}`
+              : text;
+        await sendAndRecord(ctx, key, body, undefined, onMetaAccepted);
+      }
     },
   });
   await applyContactTag(ctx.supabase, ctx, ctx.contactRecord.id, TAG_HUMANO);
@@ -501,6 +509,26 @@ export async function processFreeTextOrderInbound(
         markOutboundAccepted
       );
       return { handled: true, outcome: 'needs_human' };
+    }
+
+    if (ctx.deferToAiAttendant) {
+      const normalizedInbound = ctx.inboundText
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim();
+      const isExplicitConfirmation =
+        /^(?:confirmo(?: o pedido)?|confirmar pedido|sim)[.!?]*$/.test(
+          normalizedInbound
+        );
+      const mustHandleDeterministically =
+        existingState?.stage === 'payment_created' ||
+        (existingState?.stage === 'awaiting_confirmation' &&
+          isExplicitConfirmation) ||
+        existingState?.stage === 'needs_human';
+      if (!mustHandleDeterministically) {
+        return { handled: false };
+      }
     }
     const { data: claim, error: claimError } = await db.rpc(
       'claim_order_turn',

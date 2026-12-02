@@ -36,7 +36,7 @@ vi.mock('@/lib/contacts/dedupe', () => ({
 vi.mock('@/lib/whatsapp/meta-api', () => ({
   getCatalogProductNames: async () => ({}),
   getMediaUrl: vi.fn(),
-  sendTextMessage: vi.fn(),
+  sendTextMessage: vi.fn(async () => ({ messageId: 'wamid-test' })),
 }));
 vi.mock('@/lib/automations/engine', () => ({
   runAutomationsForTrigger: mocks.runAutomationsForTrigger,
@@ -54,6 +54,8 @@ vi.mock('@/lib/deals/auto-deal-lifecycle', () => ({
   ensureAutoDealForConversation: vi.fn(async () => undefined),
 }));
 vi.mock('@/lib/orders/text-order-flow', () => ({
+  TECHNICAL_ERROR_CUSTOMER_NOTICE:
+    'Recebi sua mensagem! Já vou te passar para a equipe confirmar.',
   processFreeTextOrderInbound: vi.fn(async () => ({ handled: false })),
   processInboundHandoff: vi.fn(async () => ({
     requested: false,
@@ -336,5 +338,87 @@ describe('POST /api/whatsapp/webhook — is_new & welcome gating', () => {
     expect(mocks.runAutomationsForTrigger).not.toHaveBeenCalledWith(
       expect.objectContaining({ triggerType: 'first_inbound_message' })
     );
+  });
+
+  it('handles native order handoff failure by pausing conversation, notifying team and sending fixed error notice to customer', async () => {
+    const { processInboundHandoff } = await import('@/lib/orders/text-order-flow');
+    vi.mocked(processInboundHandoff).mockRejectedValueOnce(
+      new Error('Native cart processing error')
+    );
+    const { sendTextMessage } = await import('@/lib/whatsapp/meta-api');
+
+    const res = await POST(
+      new Request('https://crm.local/api/whatsapp/webhook', {
+        method: 'POST',
+        headers: {
+          'x-hub-signature-256': 'sha256=test',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          object: 'whatsapp_business_account',
+          entry: [
+            {
+              id: 'waba-1',
+              changes: [
+                {
+                  field: 'messages',
+                  value: {
+                    messaging_product: 'whatsapp',
+                    metadata: {
+                      phone_number_id: 'phone-1',
+                      display_phone_number: '5511000000000',
+                    },
+                    contacts: [
+                      { profile: { name: 'Maria' }, wa_id: '5511999999999' },
+                    ],
+                    messages: [
+                      {
+                        id: 'wamid-native-err-1',
+                        from: '5511999999999',
+                        timestamp: '1791856800',
+                        type: 'order',
+                        order: {
+                          catalog_id: 'cat-1',
+                          text: 'Pedido via catálogo',
+                          product_items: [
+                            {
+                              product_retailer_id: 'meat',
+                              quantity: 2,
+                              item_price: 14,
+                              currency: 'BRL',
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      })
+    );
+    expect(res.status).toBe(200);
+    while (mocks.deferred.length) {
+      await Promise.all(mocks.deferred.splice(0).map((cb) => cb()));
+    }
+
+    expect(tables.conversations[0]).toMatchObject({
+      status: 'pending',
+      ai_autoreply_disabled: true,
+      bot_pause_reason: 'technical_error',
+    });
+    expect(sendTextMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: '5511999999999',
+        text: 'Recebi sua mensagem! Já vou te passar para a equipe confirmar.',
+      })
+    );
+    expect(
+      (tables.notifications ?? []).some(
+        (n: Record<string, unknown>) => n.title === 'Erro técnico no atendimento'
+      )
+    ).toBe(true);
   });
 });

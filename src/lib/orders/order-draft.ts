@@ -175,16 +175,69 @@ export function advanceOrderDraft(
         'Olá! Como posso ajudar com seu pedido? Seu carrinho continua salvo.',
     };
   const draft: OrderDraft = structuredClone(previous);
+  // Stale catalog-unavailability markers are re-evaluated freshly below so
+  // removing/replacing an unavailable flavor can cleanly unblock the cart.
+  const staleUnavailablePrefixes = ['Item indisponível no catálogo: '];
+  const isUnavailabilityClause = (entry: string): boolean => {
+    if (staleUnavailablePrefixes.some((prefix) => entry.startsWith(prefix))) {
+      return true;
+    }
+    if (!unavailableCatalog.length) return false;
+    const parsedUnavailable = parseCatalogOrder(entry, unavailableCatalog);
+    return (
+      parsedUnavailable.hasItems &&
+      (!parsedUnavailable.unresolved || parsedUnavailable.unresolved.length === 0)
+    );
+  };
+  const previousUnresolvedAllUnavailable =
+    previous.stage === 'needs_human' &&
+    previous.unresolved.length > 0 &&
+    previous.unresolved.every(isUnavailabilityClause);
+  if (previousUnresolvedAllUnavailable) {
+    draft.unresolved = draft.unresolved.filter(
+      (entry) => !entry.startsWith('Item indisponível no catálogo: ')
+    );
+  }
+  const conversationalInput = input.replace(/[.!?]+$/, '').trim();
   const removeLine = /^(?:remova|retire|tire) (?:a )?linha (\d+)$/.exec(input);
+  const removeFlavorMatch =
+    !removeLine &&
+    /^(?:remova|retire|tire)\s+(?:a\s+|o\s+)?(?:empanadas?\s+(?:de\s+)?)?(?:de\s+)?(.+)$/.exec(
+      conversationalInput
+    );
+  let removeFlavorIndex = -1;
+  if (removeFlavorMatch) {
+    const targetName = normalized(removeFlavorMatch[1]);
+    const matchingDraftIndices = draft.items
+      .map((item, idx) => {
+        const titleNorm = normalized(item.title);
+        const catMatch = [...catalog, ...unavailableCatalog].find(
+          (entry) => entry.id === item.id
+        );
+        const matchesTitle =
+          titleNorm === targetName ||
+          titleNorm.includes(targetName) ||
+          (catMatch?.aliases.some((alias) => normalized(alias) === targetName) ??
+            false);
+        return matchesTitle ? idx : -1;
+      })
+      .filter((idx) => idx >= 0);
+    if (matchingDraftIndices.length === 1) {
+      removeFlavorIndex = matchingDraftIndices[0];
+    }
+  }
   const editLine =
     /^(?:altere|corrija|mude) (?:a )?linha (\d+) para (.+)$/i.exec(text.trim());
   const parsed = parseCatalogOrder(
-    removeLine ? '' : editLine ? editLine[2] : text,
+    removeLine || removeFlavorIndex >= 0
+      ? ''
+      : editLine
+        ? editLine[2]
+        : text,
     catalog
   );
   // Match complete conversational replies only; kitchen notes and item changes
   // must still be preserved for review, never discarded as small talk.
-  const conversationalInput = input.replace(/[.!?]+$/, '').trim();
   let conversationalReply: string | undefined;
   const hasModificationOrNoteToken =
     /\d|\b(?:sem|com|bem|mal|assad[ao]s?|pimentao|cebola|oregano|molho|separad[ao]s?|caprich|troc|substitu|remov|retir|tir|alter|corrig|mud|cancel|rua|av|avenida|alameda|travessa|estrada|rodovia|pluxee|na entrega)\b/.test(
@@ -281,12 +334,22 @@ export function advanceOrderDraft(
   }
   const ambiguousChange =
     !removeLine &&
+    removeFlavorIndex < 0 &&
     !editLine &&
     !naturalChange &&
     !conversationalReply &&
     /\b(?:nao|troque|substitua|remova|retire|tire|cancele)\b/.test(input);
   const turnUnavailableNames: string[] = [];
-  if (removeLine) {
+  if (removeFlavorIndex >= 0) {
+    const [removed] = draft.items.splice(removeFlavorIndex, 1);
+    if (removed && previousUnresolvedAllUnavailable) {
+      draft.unresolved = draft.unresolved.filter((entry) => {
+        const parsedEntry = parseCatalogOrder(entry, unavailableCatalog);
+        return !parsedEntry.items.some((item) => item.id === removed.id);
+      });
+    }
+    draft.version += 1;
+  } else if (removeLine) {
     const index = Number(removeLine[1]) - 1;
     if (index < 0 || index >= draft.items.length)
       draft.unresolved.push('Qual linha deseja remover?');
@@ -379,6 +442,25 @@ export function advanceOrderDraft(
       draft.unresolved.push(clause);
     }
     draft.version += 1;
+  } else if (
+    previousUnresolvedAllUnavailable &&
+    (parsed.hasItems || removeFlavorIndex >= 0) &&
+    !parsed.unresolved?.length &&
+    turnUnavailableNames.length === 0
+  ) {
+    // Customer replaced or removed the previously unavailable flavor with valid
+    // catalog items; drop stale unavailability clauses so recovery can proceed.
+    draft.unresolved = [];
+  }
+  if (
+    previousUnresolvedAllUnavailable &&
+    parsed.hasItems &&
+    draft.unresolved.length > 0 &&
+    !turnUnavailableNames.length
+  ) {
+    draft.unresolved = draft.unresolved.filter(
+      (entry) => !isUnavailabilityClause(entry)
+    );
   }
   if (parsed.orderNotes?.length) {
     let notesChanged = false;
@@ -432,6 +514,7 @@ export function advanceOrderDraft(
     text.trim() &&
     !confirms &&
     !removeLine &&
+    removeFlavorIndex < 0 &&
     !ambiguousChange &&
     !naturalChange &&
     !conversationalReply &&
@@ -474,11 +557,15 @@ export function advanceOrderDraft(
     turnUnavailableNames.length > 0 &&
     !draft.unresolved.length &&
     !hasReviewNotes &&
-    previous.stage !== 'needs_human';
+    (previous.stage !== 'needs_human' || previousUnresolvedAllUnavailable);
+  const unblockedPriorUnavailable =
+    previousUnresolvedAllUnavailable &&
+    !hasReviewNotes &&
+    draft.unresolved.length === 0;
   draft.stage =
     draft.unresolved.length ||
     hasReviewNotes ||
-    previous.stage === 'needs_human' ||
+    (previous.stage === 'needs_human' && !unblockedPriorUnavailable) ||
     (!draft.items.length && !onlyUnavailableFailure)
       ? 'needs_human'
       : !draft.items.length

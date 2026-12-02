@@ -10,6 +10,7 @@ import { verifyMetaWebhookSignature } from '@/lib/whatsapp/webhook-signature';
 import { runAutomationsForTrigger } from '@/lib/automations/engine';
 import { dispatchInboundToFlows } from '@/lib/flows/engine';
 import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply';
+import { loadAiConfig } from '@/lib/ai/config';
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver';
 import {
   TECHNICAL_ERROR_CUSTOMER_NOTICE,
@@ -17,6 +18,7 @@ import {
   processInboundHandoff,
   recordOrderInboundError,
 } from '@/lib/orders/text-order-flow';
+import { applyContactTag, TAG_HUMANO } from '@/lib/orders/create-order';
 import {
   HANDOFF_WAITING,
   handleConversationHandoff,
@@ -112,10 +114,16 @@ export function shouldAttemptAiReply(args: {
   outcome?: string;
   interactiveReplyId: string | null;
   inboundText: string;
+  contentType?: string;
 }): boolean {
   const trimmed = args.inboundText.trim();
+  const isReplyableMedia =
+    Boolean(args.contentType) &&
+    ['audio', 'image', 'video', 'document', 'location'].includes(
+      args.contentType!
+    );
   const decision =
-    !!trimmed &&
+    (!!trimmed || isReplyableMedia) &&
     !args.interactiveReplyId &&
     (!args.flowConsumed ||
       args.outcome === 'no_match' ||
@@ -127,6 +135,7 @@ export function shouldAttemptAiReply(args: {
       outcome: args.outcome,
       interactiveReplyId: args.interactiveReplyId,
       inboundTextLength: trimmed.length,
+      contentType: args.contentType,
       decision,
     });
   }
@@ -608,28 +617,40 @@ async function processMessage(
     // ============================================================
     // 🥟 PEDIDO POR TEXTO LIVRE NO WHATSAPP
     // ============================================================
+    const aiAttendantConfig = !order
+      ? await loadAiConfig(supabaseAdmin(), accountId).catch(() => null)
+      : null;
+    const aiAttendantActive = Boolean(
+      aiAttendantConfig?.isActive && aiAttendantConfig.autoReplyEnabled
+    );
+
+    const buildTextOrderCtx = (deferToAiAttendant: boolean) => ({
+      supabase: supabaseAdmin(),
+      accountId,
+      userId: configOwnerUserId,
+      contactRecord: {
+        id: contactRecord.id,
+        name: contactRecord.name,
+        phone: senderPhone,
+      },
+      contactName: contactRecord.name || contactName,
+      senderPhone,
+      conversationId: conversation.id,
+      inboundText: contentText ?? message.text?.body ?? '',
+      inboundMessageId: message.id,
+      inboundTimestamp: new Date(
+        Number(message.timestamp) * 1000
+      ).toISOString(),
+      phoneNumberId,
+      accessToken,
+      deferToAiAttendant,
+    });
+
     if (!order && (contentText || message.text?.body)) {
       try {
-        const textOrderResult = await processFreeTextOrderInbound({
-          supabase: supabaseAdmin(),
-          accountId,
-          userId: configOwnerUserId,
-          contactRecord: {
-            id: contactRecord.id,
-            name: contactRecord.name,
-            phone: senderPhone,
-          },
-          contactName: contactRecord.name || contactName,
-          senderPhone,
-          conversationId: conversation.id,
-          inboundText: contentText ?? message.text?.body ?? '',
-          inboundMessageId: message.id,
-          inboundTimestamp: new Date(
-            Number(message.timestamp) * 1000
-          ).toISOString(),
-          phoneNumberId,
-          accessToken,
-        });
+        const textOrderResult = await processFreeTextOrderInbound(
+          buildTextOrderCtx(aiAttendantActive)
+        );
 
         if (textOrderResult.handled) {
           console.log(
@@ -770,6 +791,7 @@ async function processMessage(
         // owns notes review, delivery collection and explicit checkout consent.
       } catch (error) {
         console.error('[webhook] native order handoff failed:', error);
+        const handoffId = crypto.randomUUID();
         const pausedAt = new Date();
         await supabaseAdmin()
           .from('conversations')
@@ -777,6 +799,7 @@ async function processMessage(
             ai_autoreply_disabled: true,
             status: 'pending',
             bot_pause_reason: 'technical_error',
+            bot_handoff_id: handoffId,
             bot_paused_at: pausedAt.toISOString(),
             bot_resume_after: new Date(
               pausedAt.getTime() + 30 * 60 * 1000
@@ -784,6 +807,60 @@ async function processMessage(
           })
           .eq('id', conversation.id)
           .eq('account_id', accountId);
+
+        // Avisa o cliente com a mesma mensagem de erro técnico
+        try {
+          await sendTextMessage({
+            phoneNumberId,
+            accessToken,
+            to: senderPhone,
+            text: TECHNICAL_ERROR_CUSTOMER_NOTICE,
+          });
+        } catch (sendErr) {
+          console.error('[webhook] native order error notice failed:', sendErr);
+        }
+
+        // Grava no histórico de mensagens do CRM
+        try {
+          await supabaseAdmin()
+            .from('messages')
+            .insert({
+              conversation_id: conversation.id,
+              sender_type: 'bot',
+              content_type: 'text',
+              content_text: TECHNICAL_ERROR_CUSTOMER_NOTICE,
+              status: 'sent',
+            });
+        } catch {}
+
+        // Notifica a equipe no CRM
+        if (configOwnerUserId) {
+          try {
+            await supabaseAdmin()
+              .from('notifications')
+              .insert({
+                account_id: accountId,
+                user_id: configOwnerUserId,
+                type: 'human_attention_required',
+                conversation_id: conversation.id,
+                contact_id: contactRecord.id,
+                title: 'Erro técnico no atendimento',
+                body: `Erro ao processar pedido nativo: ${error instanceof Error ? error.message : String(error)}`,
+                handoff_id: handoffId,
+              });
+          } catch {}
+        }
+
+        // Aplica tag para atendimento humano
+        try {
+          await applyContactTag(
+            supabaseAdmin(),
+            { accountId, userId: configOwnerUserId },
+            contactRecord.id,
+            TAG_HUMANO
+          );
+        } catch {}
+
         return;
       }
     }
@@ -856,15 +933,33 @@ async function processMessage(
         outcome: flowResult.outcome,
         interactiveReplyId,
         inboundText,
+        contentType,
       });
 
     if (shouldAttemptAi) {
-      await dispatchInboundToAiReply({
+      const aiOutcome = await dispatchInboundToAiReply({
         accountId,
         conversationId: conversation.id,
         contactId: contactRecord.id,
         configOwnerUserId,
+        inboundMessageId: message.id,
+        contactName: contactRecord.name || contactName,
       });
+
+      // Fallback determinístico se o provedor de IA falhar em turno de pedido.
+      if (
+        aiOutcome === 'provider_failed' &&
+        !order &&
+        (contentText || message.text?.body)
+      ) {
+        await processFreeTextOrderInbound(buildTextOrderCtx(false)).catch(
+          (fallbackErr) =>
+            console.error(
+              '[webhook] fallback para fluxo determinístico após falha da IA:',
+              fallbackErr
+            )
+        );
+      }
     }
 
     await dispatchWebhookEvent(supabaseAdmin(), accountId, 'message.received', {

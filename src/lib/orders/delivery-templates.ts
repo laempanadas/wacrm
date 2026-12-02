@@ -72,9 +72,8 @@ export const TEMPLATE_FORMAS_PAGAMENTO = `💳 *Formas de Pagamento:*
 
 ✅ *Pix* (aprovação imediata)
 ✅ *Cartão de Crédito*
-✅ *Dinheiro na entrega*
 
-Você receberá o link para pagar assim que confirmarmos seu pedido.
+Você receberá o link do Mercado Pago assim que confirmarmos seu pedido.
 Qualquer dúvida, me chama! 🥟`;
 
 /**

@@ -33,6 +33,21 @@ export interface ChatMessage {
   content: string;
 }
 
+/** JSON-Schema tool definition exposed to providers that support tool-use. */
+export interface AiToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface AiToolCall {
+  id: string;
+  name: string;
+  input: Record<string, unknown>;
+}
+
+export type AiToolHandler = (call: AiToolCall) => Promise<string>;
+
 /** Outcome of a generation call. */
 export interface GenerateResult {
   /** The reply text, with any handoff sentinel stripped. */

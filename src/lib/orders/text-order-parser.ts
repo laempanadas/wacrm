@@ -13,6 +13,7 @@ import {
   classifyItemNotes,
   classifyNote,
 } from './kitchen-notes';
+import { normalizeSiteOrderText } from './site-order-parser';
 
 export interface ParsedOrderItem {
   id: string;
@@ -461,8 +462,8 @@ const ORDER_VERB_PATTERNS = [
  */
 export function hasOrderIntent(text: string): boolean {
   if (!text || text.trim().length === 0) return false;
-
-  const normalized = normalize(text);
+  const cleanedText = normalizeSiteOrderText(text);
+  const normalized = normalize(cleanedText);
 
   // Perguntas puramente informativas sobre cardápio/horário sem números nem sabores específicos
   const isPureFaq =
@@ -479,7 +480,7 @@ export function hasOrderIntent(text: string): boolean {
   if (isPureFaq) return false;
 
   // Se o parser determinístico já consegue extrair itens válidos do cardápio, tem intenção de pedido garantida!
-  const parsed = parseTextOrder(text);
+  const parsed = parseTextOrder(cleanedText);
   if (parsed.hasItems || parsed.unresolved?.length) {
     return true;
   }
@@ -655,7 +656,7 @@ export function parseCatalogOrder(
   text: string,
   catalog: ProductCatalogEntry[]
 ): ParsedOrderResult {
-  const source = (text || '').normalize('NFC').trim();
+  const source = normalizeSiteOrderText((text || '').normalize('NFC').trim());
   const address = extractAddressFromText(source);
   const addressStart = address ? source.indexOf(address) : -1;
   const extractedDeliveryKind = address

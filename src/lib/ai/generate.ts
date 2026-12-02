@@ -1,6 +1,8 @@
 import {
   AiError,
   type AiConfig,
+  type AiToolDefinition,
+  type AiToolHandler,
   type ChatMessage,
   type GenerateResult,
 } from './types';
@@ -14,6 +16,9 @@ export interface GenerateArgs {
   systemPrompt: string;
   /** Recent conversation turns, oldest first. */
   messages: ChatMessage[];
+  /** Optional server-grounded tools available to the attendant LLM. */
+  tools?: AiToolDefinition[];
+  onToolCall?: AiToolHandler;
 }
 
 /**
@@ -24,7 +29,7 @@ export interface GenerateArgs {
 export async function generateReply(
   args: GenerateArgs
 ): Promise<GenerateResult> {
-  const { config, systemPrompt, messages } = args;
+  const { config, systemPrompt, messages, tools, onToolCall } = args;
   const timeoutMs = aiRequestTimeoutMs();
   const providerArgs = {
     apiKey: config.apiKey,
@@ -32,6 +37,7 @@ export async function generateReply(
     systemPrompt,
     messages,
     timeoutMs,
+    ...(tools && onToolCall ? { tools, onToolCall } : {}),
   };
 
   let raw: string;

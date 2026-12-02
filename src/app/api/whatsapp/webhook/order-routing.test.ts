@@ -584,7 +584,7 @@ describe('real WhatsApp POST and text processor ownership', () => {
       );
       expect(mocks.flow).not.toHaveBeenCalled();
       expect(mocks.ai).not.toHaveBeenCalled();
-      expect(tables.messages).toHaveLength(1);
+      expect(tables.messages).toHaveLength(fails ? 2 : 1);
     }
   );
   it('repairs history behind a legacy receipt without repeating business effects', async () => {

@@ -5,6 +5,14 @@ import { retrieveKnowledge } from './knowledge';
 import { generateReply } from './generate';
 import { buildSystemPrompt } from './defaults';
 import { latestUserMessage } from './query';
+import {
+  loadCustomerSnapshotForAi,
+  loadMenuSummaryForAi,
+} from './menu-summary';
+import {
+  ATTENDANT_TOOLS,
+  createAttendantToolExecutor,
+} from './attendant-tools';
 import { engineSendText, engineSendPayment } from '@/lib/flows/meta-send';
 import {
   AI_PAYMENT_CLARIFICATION,
@@ -27,7 +35,17 @@ interface DispatchArgs {
   /** The account's WhatsApp config owner, used for the outbound send's
    *  audit columns (mirrors how the flow runner passes it through). */
   configOwnerUserId: string;
+  /** Meta inbound message ID for durable turn locking when tools mutate order_drafts. */
+  inboundMessageId?: string;
+  /** Customer display name from WhatsApp / contacts. */
+  contactName?: string;
 }
+
+export type AiAutoReplyOutcome =
+  | 'sent'
+  | 'handoff'
+  | 'skipped'
+  | 'provider_failed';
 
 /**
  * AI auto-reply for a freshly-arrived inbound message.
@@ -51,8 +69,17 @@ interface DispatchArgs {
  */
 export async function dispatchInboundToAiReply(
   args: DispatchArgs
-): Promise<void> {
-  const { accountId, conversationId, contactId, configOwnerUserId } = args;
+): Promise<AiAutoReplyOutcome> {
+  const {
+    accountId,
+    conversationId,
+    contactId,
+    configOwnerUserId,
+    inboundMessageId,
+    contactName,
+  } = args;
+
+  let releaseOnError: (() => Promise<void>) | null = null;
 
   try {
     const db = supabaseAdmin();
@@ -68,7 +95,7 @@ export async function dispatchInboundToAiReply(
           autoReplyEnabled: config?.autoReplyEnabled ?? false,
         }
       );
-      return;
+      return 'skipped';
     }
 
     // Deterministic, user-configured responders win over the LLM — the
@@ -92,7 +119,7 @@ export async function dispatchInboundToAiReply(
         conversationId,
         autoResponderCount: autoResponders.length,
       });
-      return;
+      return 'skipped';
     }
 
     const { data: conv, error: convErr } = await db
@@ -108,7 +135,7 @@ export async function dispatchInboundToAiReply(
         conversationId,
         convErr: convErr?.message,
       });
-      return;
+      return 'skipped';
     }
 
     // Closed conversations are intentionally left for a human to reopen
@@ -119,7 +146,7 @@ export async function dispatchInboundToAiReply(
         conversationId,
         status: conv.status,
       });
-      return;
+      return 'skipped';
     }
 
     if (
@@ -129,7 +156,7 @@ export async function dispatchInboundToAiReply(
         conv.bot_order_resumed_at
       )
     ) {
-      return;
+      return 'skipped';
     }
 
     // Auto-resume recoverable pauses after 30 minutes (human_active, technical_error,
@@ -144,7 +171,7 @@ export async function dispatchInboundToAiReply(
         conv.bot_pause_reason !== 'customer_request';
 
       if (!canAutoResume) {
-        return;
+        return 'skipped';
       }
 
       const { data: handoffDecision, error: handoffErr } = await db.rpc(
@@ -165,7 +192,7 @@ export async function dispatchInboundToAiReply(
         !handoffDecision ||
         (handoffDecision as { blocked?: boolean }).blocked !== false
       ) {
-        return;
+        return 'skipped';
       }
     }
 
@@ -180,9 +207,8 @@ export async function dispatchInboundToAiReply(
       });
 
       // COST-CAP: Envia apenas o link do cardápio sem consumir tokens da LLM
-      // Estratégia de custo: última mensagem com CTA clara antes de passar para agente humano
+      // e pausa de forma recuperável (30 min) para nunca travar a conversa para sempre.
       try {
-        // Verifica se já enviou a mensagem de limite (evita reenvio repetido)
         const { data: limitSent } = await db
           .from('conversations')
           .select('id')
@@ -191,7 +217,6 @@ export async function dispatchInboundToAiReply(
           .maybeSingle();
 
         if (!limitSent) {
-          // Primeira vez que o limite é atingido — envia template de fallback
           await engineSendText({
             accountId,
             userId: configOwnerUserId,
@@ -200,14 +225,22 @@ export async function dispatchInboundToAiReply(
             text: TEMPLATE_LIMIT_REACHED,
           });
 
-          // Desativa auto-reply para forçar handoff humano
+          const pausedAt = new Date();
           await db
             .from('conversations')
-            .update({ ai_autoreply_disabled: true })
+            .update({
+              ai_autoreply_disabled: true,
+              status: 'pending',
+              bot_pause_reason: 'order_review',
+              bot_paused_at: pausedAt.toISOString(),
+              bot_resume_after: new Date(
+                pausedAt.getTime() + 30 * 60 * 1000
+              ).toISOString(),
+            })
             .eq('id', conversationId);
 
           console.log(
-            '[ai auto-reply] cost-cap: sent fallback template and disabled auto-reply',
+            '[ai auto-reply] cost-cap: sent fallback template and set recoverable pause',
             {
               accountId,
               conversationId,
@@ -221,7 +254,7 @@ export async function dispatchInboundToAiReply(
         );
       }
 
-      return;
+      return 'skipped';
     }
 
     const messages = await buildConversationContext(db, conversationId);
@@ -230,19 +263,33 @@ export async function dispatchInboundToAiReply(
         accountId,
         conversationId,
       });
-      return;
+      return 'skipped';
     }
 
     const latestText = latestUserMessage(messages);
 
-    // Ground the reply in live menu availability + the account's knowledge base.
-    const [knowledge, menuSummary] = await Promise.all([
+    // Ground the reply in live menu availability, customer snapshot & knowledge base.
+    const [knowledge, menuSummary, customerSnapshot] = await Promise.all([
       retrieveKnowledge(db, accountId, config, latestText),
       loadMenuSummaryForAi(db, accountId),
+      loadCustomerSnapshotForAi(db, accountId, contactId, conversationId),
     ]);
-    const groundedKnowledge = menuSummary
-      ? [menuSummary, ...knowledge]
-      : knowledge;
+    const groundedKnowledge = [
+      menuSummary,
+      customerSnapshot,
+      ...knowledge,
+    ].filter((x): x is string => Boolean(x));
+
+    const toolExecutor = createAttendantToolExecutor({
+      db,
+      accountId,
+      conversationId,
+      contactId,
+      contactName,
+      inboundMessageId,
+      inboundText: latestText,
+    });
+    releaseOnError = toolExecutor.releaseTurnLockIfNeeded;
 
     const systemPrompt =
       buildSystemPrompt({
@@ -250,7 +297,12 @@ export async function dispatchInboundToAiReply(
         mode: 'auto_reply',
         knowledge: groundedKnowledge,
       }) +
-      '\n\nPayment control: when an existing confirmed order total is explicitly available, you may append exactly one [TOTAL:xxx.xx] using positive BRL with two decimal digits and no spaces. This is only a validation request, never authorization or proof of payment. Never invent totals, checkout URLs, items, address or customer consent. For missing items, address or confirmation, ask one clarifying question instead of handing off solely for missing order information. Never mark payment as approved from customer prose. The server alone validates and sends the real payment button.';
+      '\n\nAttendant workflow & tools:\n' +
+      '- Whenever the customer orders items, removes/changes items, asks for delivery/retirada or provides an address, call `atualizar_rascunho_pedido` so the server calculates exact prices from `menu_items` with frete GRÁTIS (R$ 0,00). Never do price math manually.\n' +
+      '- Use `consultar_cardapio` if you need live catalog details or confirmed store policies. Never offer paused/unavailable items and never invent hours, delivery ETA, Pluxee/VR or cash-on-delivery.\n' +
+      '- When a cart is ready (`awaiting_confirmation`), show the verified items, frete GRÁTIS and exact total, and ask the customer to send `CONFIRMO O PEDIDO` to receive the Mercado Pago payment link.\n' +
+      '- For audio messages without transcription, politely explain you read only text and ask the customer to type their order/question without closing the cart. For image/receipt messages without confirmation, acknowledge receipt and call `transferir_atendente(reason: "payment_review")` if payment verification is needed — never mark payment approved from customer messages or images.\n\n' +
+      'Payment control: when an existing confirmed order total (stage=payment_created) is explicitly requested to resend, you may append exactly one [TOTAL:xxx.xx] using positive BRL with two decimal digits and no spaces. Never append [TOTAL:xxx.xx] before the customer confirms an order. This is only a validation request, never authorization or proof of payment. Never invent totals, checkout URLs, items, address or customer consent. For missing items, address or confirmation, ask one clarifying question instead of handing off solely for missing order information. The server alone validates and sends the real payment button.';
 
     let text: string;
     let handoff: boolean;
@@ -259,12 +311,20 @@ export async function dispatchInboundToAiReply(
         config,
         systemPrompt,
         messages,
+        tools: ATTENDANT_TOOLS,
+        onToolCall: toolExecutor.onToolCall,
       });
       text = generated.text;
       handoff = generated.handoff;
     } catch (genErr) {
+      await toolExecutor.releaseTurnLockIfNeeded();
+      const toolStateOnErr = toolExecutor.getState();
       const fallback = checkZeroTokenMatch(latestText);
-      if (fallback.matched && fallback.response) {
+      if (
+        !toolStateOnErr.draftChanged &&
+        fallback.matched &&
+        fallback.response
+      ) {
         console.warn(
           '[ai auto-reply] provider failed, using resilient template fallback:',
           genErr instanceof Error ? genErr.message : genErr
@@ -272,27 +332,49 @@ export async function dispatchInboundToAiReply(
         text = fallback.response;
         handoff = false;
       } else {
-        throw genErr;
+        console.warn(
+          '[ai auto-reply] provider failed:',
+          genErr instanceof Error ? genErr.message : genErr
+        );
+        return 'provider_failed';
       }
     }
 
+    const toolState = toolExecutor.getState();
     const totalControl = parseAiTotal(text);
-    if (totalControl.kind === 'none' && (handoff || !totalControl.text)) {
+    const explicitToolHandoff = toolState.handoffRequest;
+    const draftNeedsHuman = toolState.draftStage === 'needs_human';
+
+    if (
+      explicitToolHandoff ||
+      draftNeedsHuman ||
+      (totalControl.kind === 'none' && (handoff || !totalControl.text))
+    ) {
+      await toolExecutor.completeTurnIfClaimed();
+      const handoffReason =
+        explicitToolHandoff?.reason ??
+        (draftNeedsHuman ? 'order_review' : 'order_review');
+      const customWaitText =
+        totalControl.text && (explicitToolHandoff || draftNeedsHuman)
+          ? `${totalControl.text}\nUm atendente já vai te responder.`
+          : undefined;
       await handleConversationHandoff({
         db,
         accountId,
         conversationId,
         contactId,
-        text: latestText,
-        messageId: `ai:${conversationId}`,
-        reason: 'order_review',
+        text: explicitToolHandoff?.summary || latestText,
+        messageId: inboundMessageId
+          ? `ai:${conversationId}:${inboundMessageId}`
+          : `ai:${conversationId}`,
+        reason: handoffReason,
         send: (key, notice) =>
           sendHandoffNotice(
             db,
             accountId,
             conversationId,
             key,
-            notice,
+            customWaitText ?? notice,
             (body) =>
               engineSendText({
                 accountId,
@@ -303,14 +385,11 @@ export async function dispatchInboundToAiReply(
               })
           ),
       });
-      return;
+      return 'handoff';
     }
 
     // Atomically claim a reply slot: the cap check + increment happen in
-    // one UPDATE, so concurrent inbounds can never overshoot the cap. If
-    // another inbound just took the last slot, `claimed` is false and we
-    // skip the send. (We consume a slot slightly before the send lands —
-    // fail-safe: under-reply rather than over-reply.)
+    // one UPDATE, so concurrent inbounds can never overshoot the cap.
     const { data: claimed, error: claimErr } = await db.rpc(
       'claim_ai_reply_slot',
       {
@@ -318,7 +397,10 @@ export async function dispatchInboundToAiReply(
         max_replies: config.autoReplyMaxPerConversation,
       }
     );
-    if (claimErr || claimed !== true) return;
+    if (claimErr || claimed !== true) {
+      await toolExecutor.releaseTurnLockIfNeeded();
+      return 'skipped';
+    }
 
     if (totalControl.kind !== 'none') {
       const resolution =
@@ -330,8 +412,6 @@ export async function dispatchInboundToAiReply(
             )
           : { kind: 'clarify' as const, text: AI_PAYMENT_CLARIFICATION };
       if (resolution.kind === 'payment') {
-        // Stable canonical reference + deterministic body allow exact outbox replay
-        // across model retries without generating another checkout or send.
         await engineSendPayment({
           accountId,
           userId: configOwnerUserId,
@@ -351,7 +431,8 @@ export async function dispatchInboundToAiReply(
           text: resolution.text,
         });
       }
-      return;
+      await toolExecutor.completeTurnIfClaimed();
+      return 'sent';
     }
 
     await engineSendText({
@@ -361,55 +442,11 @@ export async function dispatchInboundToAiReply(
       contactId,
       text,
     });
+    await toolExecutor.completeTurnIfClaimed();
+    return 'sent';
   } catch (err) {
+    if (releaseOnError) await releaseOnError();
     console.error('[ai auto-reply] dispatch failed:', err);
-  }
-}
-
-async function loadMenuSummaryForAi(
-  db: ReturnType<typeof supabaseAdmin>,
-  accountId: string
-): Promise<string | null> {
-  try {
-    const res = await db
-      .from('menu_items')
-      .select('name, price, is_available')
-      .eq('account_id', accountId);
-    const raw = (res as { data?: unknown } | null)?.data;
-    if (!Array.isArray(raw) || raw.length === 0) return null;
-
-    const rows = raw as Array<{
-      name?: unknown;
-      price?: unknown;
-      is_available?: unknown;
-    }>;
-    const available = rows
-      .filter(
-        (r) =>
-          typeof r.name === 'string' &&
-          r.is_available === true &&
-          Number.isFinite(Number(r.price)) &&
-          Number(r.price) > 0
-      )
-      .map(
-        (r) =>
-          `- ${String(r.name)}: R$ ${Number(r.price).toFixed(2).replace('.', ',')}`
-      );
-    const unavailable = rows
-      .filter((r) => typeof r.name === 'string' && r.is_available === false)
-      .map((r) => `- ${String(r.name)} (INDISPONÍVEL no momento)`);
-
-    const sections: string[] = [];
-    if (available.length) {
-      sections.push(`Cardápio oficial disponível agora:\n${available.join('\n')}`);
-    }
-    if (unavailable.length) {
-      sections.push(
-        `Itens temporariamente pausados/indisponíveis (NÃO aceitar pedidos destes itens):\n${unavailable.join('\n')}`
-      );
-    }
-    return sections.length ? sections.join('\n\n') : null;
-  } catch {
-    return null;
+    return 'provider_failed';
   }
 }
