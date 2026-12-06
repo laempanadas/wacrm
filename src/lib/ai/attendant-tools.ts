@@ -12,6 +12,7 @@ import {
   getSavedCustomerAddress,
   saveContactOrderFields,
 } from '@/lib/orders/custom-fields';
+import { formatOrderSummary } from '@/lib/orders/order-history';
 import { isCompleteDeliveryAddress } from '@/lib/orders/text-order-parser';
 import { isExplicitNewOrder, newOrderText, shouldStartNewDraft } from '@/lib/orders/draft-lifecycle';
 import { STORE_FAQ } from '@/lib/orders/store-faq-config';
@@ -491,7 +492,7 @@ export function createAttendantToolExecutor(args: {
 
       const resolvedKind = nextDraft.deliveryKind ?? 'delivery';
       await saveContactOrderFields(db, accountId, contactId, {
-        itens: orderSummary(nextDraft),
+        itens: formatOrderSummary(nextDraft.items),
         endereco:
           resolvedKind !== 'retirada' &&
           isCompleteDeliveryAddress(nextDraft.deliveryAddress || '')

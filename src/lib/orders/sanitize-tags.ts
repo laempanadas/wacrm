@@ -192,8 +192,9 @@ export async function sanitizeTagsAndCustomFields(
       fieldMap.set(f.field_name, f.id);
     }
 
-    const officialAddressId = fieldMap.get('endereco_completo');
+    const officialAddressId = fieldMap.get('endereco_entrega');
     const legacyAddressIds = [
+      fieldMap.get('endereco_completo'),
       fieldMap.get('Endereco_entrega'),
       fieldMap.get('endereco'),
       fieldMap.get('Endereço'),

@@ -1,6 +1,12 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getSavedCustomerAddress } from '@/lib/orders/custom-fields';
 import { orderSummary, type OrderDraft } from '@/lib/orders/order-draft';
+import { catalogEntries } from '@/lib/orders/order-catalog';
+import {
+  formatOrderSummary,
+  getCustomerLastOrder,
+  rebuildOrderFromLastOrder,
+} from '@/lib/orders/order-history';
 
 export interface StructuredMenuSnapshot {
   available: Array<{ id: string; name: string; price: number }>;
@@ -162,37 +168,68 @@ export async function loadCustomerSnapshotForAi(
       }
     }
 
-    const orderRes = await db
-      .from('orders')
-      .select('id, status, total, delivery_kind, created_at')
-      .eq('account_id', accountId)
-      .eq('contact_id', contactId)
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    const latestOrder = (
-      orderRes as {
-        data?: {
-          id?: unknown;
-          status?: unknown;
-          total?: unknown;
-          delivery_kind?: unknown;
-        } | null;
-      } | null
-    )?.data;
-    if (
-      latestOrder &&
-      typeof latestOrder.id === 'string' &&
-      typeof latestOrder.status === 'string'
-    ) {
-      const orderTotal = Number(latestOrder.total);
+    const lastOrder = await getCustomerLastOrder(db, accountId, contactId);
+    if (lastOrder) {
+      const catalogSnapshot = await loadStructuredCatalogForAi(db, accountId);
+      const allMenuItems = catalogSnapshot
+        ? [...catalogSnapshot.available, ...catalogSnapshot.unavailable]
+        : undefined;
+      const cleanSummary =
+        formatOrderSummary(
+          lastOrder.items.length > 0 ? lastOrder.items : lastOrder.itemsSummary,
+          allMenuItems
+        ) || lastOrder.itemsSummary;
+
+      const orderTotal = Number(lastOrder.total);
       const formattedTotal =
         Number.isFinite(orderTotal) && orderTotal > 0
           ? `R$ ${orderTotal.toFixed(2).replace('.', ',')}`
           : '';
       lines.push(
-        `Último pedido registrado no servidor: #${latestOrder.id}, status=${latestOrder.status}${formattedTotal ? `, total=${formattedTotal}` : ''}${typeof latestOrder.delivery_kind === 'string' ? `, modalidade=${latestOrder.delivery_kind}` : ''}. (Se status != paid/payment_approved/completed, o pagamento NÃO está confirmado ainda.)`
+        `Último pedido do cliente: #${lastOrder.orderNumber || lastOrder.orderId} (${cleanSummary}${formattedTotal ? ` — Total: ${formattedTotal}` : ''}, modalidade=${lastOrder.deliveryKind}).`
       );
+      if (lastOrder.deliveryAddress && !savedAddress) {
+        lines.push(`Endereço habitual de entrega: ${lastOrder.deliveryAddress}`);
+      }
+
+      const activeCatalog = catalogSnapshot
+        ? catalogEntries(
+            catalogSnapshot.available.map((r) => ({
+              id: r.id,
+              name: r.name,
+              price: r.price,
+              is_available: true,
+            }))
+          )
+        : [];
+      const pausedCatalog = catalogSnapshot
+        ? catalogEntries(
+            catalogSnapshot.unavailable.map((r) => ({
+              id: r.id,
+              name: r.name,
+              price: r.price > 0 ? r.price : 1,
+              is_available: true,
+            }))
+          )
+        : [];
+      const canAutoRepeat =
+        activeCatalog.length > 0 &&
+        rebuildOrderFromLastOrder(lastOrder, activeCatalog, pausedCatalog).ok;
+
+      const displayName =
+        typeof contactName === 'string' && contactName.trim()
+          ? contactName.trim()
+          : 'Cliente';
+
+      if (canAutoRepeat) {
+        lines.push(
+          `Instrução de Recompra: Se o cliente iniciar conversa sem enviar novos itens, cumprimente pelo nome ("${displayName}") e ofereça: "Quer repetir o último pedido (${cleanSummary}) ou fazer um novo?" e confirme se a entrega é no endereço habitual. Se ele aceitar repetir ("o mesmo", "repetir", "sim"), chame a ferramenta atualizar_rascunho_pedido com esses mesmos itens e endereço.`
+        );
+      } else {
+        lines.push(
+          `Instrução de Recompra: O último pedido (${cleanSummary}) possui itens não estruturados ou não reconhecidos no cardápio ativo; NÃO tente repetir automaticamente. Mostre o resumo "${cleanSummary}" e pergunte ao cliente ("${displayName}") o que ele gostaria de pedir hoje.`
+        );
+      }
     }
 
     return lines.length > 0

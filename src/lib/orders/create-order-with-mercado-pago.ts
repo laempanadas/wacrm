@@ -6,6 +6,7 @@ import {
   openPaymentFingerprint,
 } from '@/lib/payments/open-payment-identity';
 import { exactBrlCents } from '@/lib/payments/payment-identity';
+import { recordOrderConfirmation } from './order-history';
 import {
   createPaymentLink,
   isMercadoPagoConfigured,
@@ -420,6 +421,28 @@ export async function createOrderWithMercadoPago(
       order_id: order.data.id,
       error: null,
     });
+
+    // Registra pedido e order_items de forma atômica e atualiza resumo/perfil do contato
+    await recordOrderConfirmation(admin, {
+      accountId: ctx.accountId,
+      contactId: snapshot.contactId,
+      orderId: order.data.id,
+      channel: 'whatsapp',
+      deliveryKind: snapshot.deliveryKind,
+      deliveryAddress: snapshot.deliveryAddress,
+      paymentMethod: 'mercado_pago',
+      total,
+      items: snapshot.items,
+      customerName: snapshot.customerName,
+      externalReference,
+      preferenceId: payment.preferenceId,
+      paymentUrl: payment.paymentUrl,
+      conversationId: input.conversationId,
+      dealId,
+    }).catch((histErr) => {
+      console.warn('[createOrderWithMercadoPago] aviso ao registrar histórico/perfil:', histErr);
+    });
+
     return {
       ok: true,
       dealId,

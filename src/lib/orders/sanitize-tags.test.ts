@@ -89,8 +89,8 @@ describe('sanitizeTagsAndCustomFields', () => {
     expect(stats.mergedAguardando).toBe(1);
     // 2 tags proibidas removidas: aguardando_tipo e em_preparo
     expect(stats.removedForbiddenTags).toBe(2);
-    // 6 campos customizados padronizados criados
-    expect(stats.createdCustomFields).toBe(6);
+    // 7 campos customizados padronizados criados
+    expect(stats.createdCustomFields).toBe(7);
 
     const remainingTags = tables.tags.map((t) => t.name);
     expect(remainingTags).toContain(TAG_AGUARDANDO);

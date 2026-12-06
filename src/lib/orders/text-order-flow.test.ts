@@ -249,6 +249,19 @@ function fixture() {
           filters[key] = value;
           return builder;
         },
+        in(key: string, value: unknown) {
+          filters[key] = value;
+          return builder;
+        },
+        not() {
+          return builder;
+        },
+        order() {
+          return builder;
+        },
+        limit() {
+          return builder;
+        },
         insert(value: Record<string, unknown>) {
           operation = 'insert';
           payload = value;
@@ -1372,5 +1385,107 @@ describe('text order pipeline (all external effects mocked)', () => {
     expect(result.outcome).toBe('needs_human');
     expect(f.state().unresolved).toContain('Item indisponível no catálogo: Carne');
     expect(createOrderWithMercadoPago).not.toHaveBeenCalled();
+  });
+
+  it('supports "o mesmo de sempre" repeat order from previous order history and prompts for confirmation', async () => {
+    const f = fixture();
+    f.setOrder({
+      id: 'order-prev-1',
+      account_id: 'account-1',
+      contact_id: 'contact-1',
+      delivery_address: 'Rua das Palmeiras, 120 Centro',
+      delivery_kind: 'delivery',
+      status: 'paid',
+      total: 28,
+      items: [{ title: 'Carne', quantity: 2, unitPrice: 14 }],
+    });
+
+    const result = await f.turn('o mesmo de sempre', 'reorder-turn');
+    expect(result.handled).toBe(true);
+    expect(result.outcome).toBe('confirmation_requested');
+    expect(f.state().items).toEqual([
+      expect.objectContaining({
+        title: 'Carne',
+        quantity: 2,
+        unitPrice: 14,
+      }),
+    ]);
+    expect(f.state().deliveryAddress).toBe('Rua das Palmeiras, 120 Centro');
+    expect(f.messages.at(-1)?.content_text).toContain('Montei seu pedido com o mesmo de sempre!');
+    expect(f.messages.at(-1)?.content_text).toContain('Rua das Palmeiras, 120 Centro');
+    expect(f.messages.at(-1)?.content_text).toContain('CONFIRMO O PEDIDO');
+  });
+
+  it('informs customer when an item from last order is unavailable during repeat request', async () => {
+    const f = fixture();
+    f.setOrder({
+      id: 'order-prev-paused',
+      account_id: 'account-1',
+      contact_id: 'contact-1',
+      delivery_address: 'Rua das Palmeiras, 120 Centro',
+      delivery_kind: 'delivery',
+      status: 'paid',
+      total: 28,
+      items: [{ title: 'Escarola', quantity: 2, unitPrice: 14 }],
+    });
+
+    // Simula Escarola pausada no cardápio
+    vi.mocked(loadOrderCatalog).mockResolvedValueOnce([
+      { id: 'meat', nome: 'Carne', preco: 14, aliases: ['carne'] },
+      { id: 'sausage', nome: 'Calabresa', preco: 14, aliases: ['calabresa'] },
+    ]);
+    const baseFrom = f.db.from.bind(f.db);
+    vi.spyOn(f.db, 'from').mockImplementation((table: string) => {
+      if (table === 'menu_items') {
+        const q = {
+          select: () => q,
+          eq: async () => ({
+            data: [
+              { id: 'escarole', name: 'Escarola', price: 14, is_available: false },
+            ],
+            error: null,
+          }),
+        };
+        return q as unknown as ReturnType<typeof f.db.from>;
+      }
+      return baseFrom(table);
+    });
+
+    const result = await f.turn('repetir o último pedido', 'reorder-paused-turn');
+    expect(result.handled).toBe(true);
+    expect(result.outcome).toBe('unavailable_items');
+    expect(f.messages.at(-1)?.content_text).toContain('Escarola');
+    expect(f.messages.at(-1)?.content_text).toContain('pausado no momento');
+  });
+
+  it('shows cleaned summary and asks what customer wants when last order items are unstructured or unrecognized', async () => {
+    const f = fixture();
+    f.setOrder({
+      id: 'order-prev-dirty',
+      account_id: 'account-1',
+      contact_id: 'contact-1',
+      delivery_address: 'Rua das Palmeiras, 120 Centro',
+      delivery_kind: 'delivery',
+      status: 'paid',
+      total: 56,
+      items: [
+        {
+          title: '• 4x emp_carne — R$ 56,00<br>• 1x item livre antigo',
+          quantity: 1,
+          unitPrice: 56,
+        },
+      ],
+    });
+
+    const result = await f.turn('quero repetir o último pedido', 'reorder-unstructured-turn');
+    expect(result.handled).toBe(true);
+    expect(result.outcome).toBe('unavailable_items');
+    expect(f.state().items).toHaveLength(0);
+    expect(f.messages.at(-1)?.content_text).toContain(
+      '4x Carne, 1x item livre antigo'
+    );
+    expect(f.messages.at(-1)?.content_text).toContain(
+      'O que você gostaria de pedir hoje?'
+    );
   });
 });

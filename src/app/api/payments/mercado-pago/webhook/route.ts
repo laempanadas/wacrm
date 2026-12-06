@@ -9,6 +9,7 @@ import { getPaymentById } from '@/lib/payments/mercado-pago';
 import { paymentMatchesOrder } from '@/lib/payments/payment-identity';
 import { markContactPaymentConfirmed } from '@/lib/orders/create-order';
 import { saveContactOrderFields } from '@/lib/orders/custom-fields';
+import { formatOrderSummary } from '@/lib/orders/order-history';
 import { resolveStage, PIPELINE_STAGES } from '@/lib/orders/pipeline-stages';
 import {
   ORDER_STATUS_PAID,
@@ -454,29 +455,21 @@ export async function POST(req: NextRequest) {
       try {
         const rawItems = order.items;
         const parsedItems =
-          typeof rawItems === 'string' ? JSON.parse(rawItems) : rawItems;
-        if (Array.isArray(parsedItems) && parsedItems.length > 0) {
-          itensPedido = parsedItems
-            .map(
-              (it: {
-                quantity?: number;
-                qty?: number;
-                title?: string;
-                name?: string;
-              }) => {
-                const qty = it.quantity ?? it.qty ?? 1;
-                const title = it.title ?? it.name ?? 'Item';
-                return `${qty}x ${title}`;
-              }
-            )
-            .join(', ');
-        }
-      } catch {
-        itensPedido = undefined;
+          typeof rawItems === 'string' && rawItems.trim().startsWith('[')
+            ? JSON.parse(rawItems)
+            : rawItems;
+        itensPedido = formatOrderSummary(parsedItems) || undefined;
+      } catch (parseErr) {
+        console.error('[mp-webhook] Erro ao formatar resumo de itens do pedido:', {
+          orderId: order.id,
+          contactId: order.contact_id,
+          error: parseErr instanceof Error ? parseErr.message : String(parseErr),
+        });
+        itensPedido = formatOrderSummary(order.items) || undefined;
       }
 
       await saveContactOrderFields(db, order.account_id, order.contact_id, {
-        formaPagamento: 'Pago ✅ Mercado Pago',
+        formaPagamento: 'Mercado Pago',
         enderecoCompleto: order.delivery_address ?? undefined,
         nomeCliente: order.payer_name ?? undefined,
         itensUltimoPedido: itensPedido,

@@ -42,8 +42,14 @@ import {
   Save,
   DollarSign,
   LayoutTemplate,
+  ShoppingBag,
 } from 'lucide-react';
 import { isForbiddenContactTag } from '@/lib/orders/create-order';
+import { CANONICAL_CUSTOM_FIELDS } from '@/lib/orders/custom-fields';
+import { formatOrderSummary } from '@/lib/orders/order-history';
+
+const SYSTEM_CUSTOM_FIELD_SET = new Set<string>(CANONICAL_CUSTOM_FIELDS);
+const VALID_ORDER_STATUSES = new Set(['paid', 'payment_approved', 'completed']);
 
 interface ContactDetailViewProps {
   open: boolean;
@@ -98,6 +104,33 @@ export function ContactDetailView({
   // Deals tab
   const [deals, setDeals] = useState<Deal[]>([]);
   const [loadingDeals, setLoadingDeals] = useState(false);
+
+  // Orders tab
+  interface OrderHistoryItem {
+    id: string;
+    order_number?: string;
+    total: number;
+    status: string;
+    delivery_kind?: string;
+    delivery_address?: string;
+    payment_method?: string;
+    items?: Array<{ title?: string; name?: string; quantity?: number; unitPrice?: number }>;
+    created_at: string;
+  }
+  const [orders, setOrders] = useState<OrderHistoryItem[]>([]);
+  const [loadingOrders, setLoadingOrders] = useState(false);
+
+  const fetchOrders = useCallback(async () => {
+    if (!contactId) return;
+    setLoadingOrders(true);
+    const { data } = await supabase
+      .from('orders')
+      .select('id, order_number, total, status, delivery_kind, delivery_address, payment_method, items, created_at')
+      .eq('contact_id', contactId)
+      .order('created_at', { ascending: false });
+    setOrders((data ?? []) as OrderHistoryItem[]);
+    setLoadingOrders(false);
+  }, [contactId, supabase]);
 
   const fetchContact = useCallback(async () => {
     if (!contactId) return;
@@ -194,6 +227,7 @@ export function ContactDetailView({
       fetchNotes();
       fetchCustomFields();
       fetchDeals();
+      fetchOrders();
     }
   }, [
     open,
@@ -203,6 +237,7 @@ export function ContactDetailView({
     fetchNotes,
     fetchCustomFields,
     fetchDeals,
+    fetchOrders,
   ]);
 
   async function copyPhone() {
@@ -315,22 +350,27 @@ export function ContactDetailView({
 
   async function saveCustomFields() {
     if (!contactId) return;
+    const editableFields = customFields.filter(
+      (f) => !SYSTEM_CUSTOM_FIELD_SET.has(f.field_name)
+    );
+    if (editableFields.length === 0) return;
     setSavingCustom(true);
 
     try {
-      // Delete existing values and re-insert
+      const editableIds = editableFields.map((f) => f.id);
       await supabase
         .from('contact_custom_values')
         .delete()
-        .eq('contact_id', contactId);
+        .eq('contact_id', contactId)
+        .in('custom_field_id', editableIds);
 
-      const rows = Object.entries(customValues)
-        .filter(([, val]) => val.trim())
-        .map(([fieldId, val]) => ({
+      const rows = editableFields
+        .map((f) => ({
           contact_id: contactId,
-          custom_field_id: fieldId,
-          value: val.trim(),
-        }));
+          custom_field_id: f.id,
+          value: (customValues[f.id] ?? '').trim(),
+        }))
+        .filter((r) => r.value.length > 0);
 
       if (rows.length > 0) {
         const { error } = await supabase
@@ -420,9 +460,31 @@ export function ContactDetailView({
                     </AvatarFallback>
                   </Avatar>
                   <div className="min-w-0 flex-1">
-                    <SheetTitle className="text-popover-foreground truncate">
-                      {contact.name || 'Unknown'}
-                    </SheetTitle>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <SheetTitle className="text-popover-foreground truncate">
+                        {contact.name || 'Unknown'}
+                      </SheetTitle>
+                      {(() => {
+                        const totalPedidosField = customFields.find(
+                          (f) => f.field_name === 'total_pedidos'
+                        );
+                        const fromField = totalPedidosField
+                          ? Number(customValues[totalPedidosField.id] ?? 0)
+                          : 0;
+                        const validOrders = orders.filter((o) =>
+                          VALID_ORDER_STATUSES.has(o.status)
+                        ).length;
+                        const totalValid = Math.max(
+                          Number.isFinite(fromField) ? fromField : 0,
+                          validOrders
+                        );
+                        return totalValid >= 2 ? (
+                          <span className="rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-500">
+                            Cliente Recorrente ({totalValid} pedidos)
+                          </span>
+                        ) : null;
+                      })()}
+                    </div>
                     <SheetDescription className="text-muted-foreground mt-0.5 text-xs">
                       Contact details
                     </SheetDescription>
@@ -506,6 +568,12 @@ export function ContactDetailView({
                     className="data-active:bg-muted data-active:text-primary text-muted-foreground"
                   >
                     Deals
+                  </TabsTrigger>
+                  <TabsTrigger
+                    value="orders"
+                    className="data-active:bg-muted data-active:text-primary text-muted-foreground"
+                  >
+                    Pedidos ({orders.length})
                   </TabsTrigger>
                 </TabsList>
 
@@ -699,37 +767,154 @@ export function ContactDetailView({
                     </p>
                   ) : (
                     <div className="space-y-3">
-                      {customFields.map((field) => (
-                        <div key={field.id} className="space-y-1.5">
-                          <Label className="text-muted-foreground text-xs capitalize">
-                            {field.field_name}
-                          </Label>
-                          <Input
-                            value={customValues[field.id] ?? ''}
-                            onChange={(e) =>
-                              setCustomValues((prev) => ({
-                                ...prev,
-                                [field.id]: e.target.value,
-                              }))
-                            }
-                            placeholder={`Enter ${field.field_name}...`}
-                            className="bg-muted border-border text-foreground placeholder:text-muted-foreground h-8 text-sm"
-                          />
-                        </div>
-                      ))}
-                      <Button
-                        onClick={saveCustomFields}
-                        disabled={savingCustom}
-                        className="bg-primary hover:bg-primary/90 text-primary-foreground w-full"
-                        size="sm"
-                      >
-                        {savingCustom ? (
-                          <Loader2 className="size-3.5 animate-spin" />
-                        ) : (
-                          <Save className="size-3.5" />
-                        )}
-                        Save Custom Fields
-                      </Button>
+                      {customFields.map((field) => {
+                        const isSystemField = SYSTEM_CUSTOM_FIELD_SET.has(
+                          field.field_name
+                        );
+                        return (
+                          <div key={field.id} className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <Label className="text-muted-foreground text-xs">
+                                {field.field_name}
+                              </Label>
+                              {isSystemField && (
+                                <span className="text-muted-foreground text-[10px]">
+                                  Somente leitura
+                                </span>
+                              )}
+                            </div>
+                            <Input
+                              value={customValues[field.id] ?? ''}
+                              readOnly={isSystemField}
+                              disabled={isSystemField}
+                              onChange={(e) => {
+                                if (isSystemField) return;
+                                setCustomValues((prev) => ({
+                                  ...prev,
+                                  [field.id]: e.target.value,
+                                }));
+                              }}
+                              placeholder={
+                                isSystemField
+                                  ? 'Preenchido automaticamente pelo sistema'
+                                  : `Enter ${field.field_name}...`
+                              }
+                              className="bg-muted border-border text-foreground placeholder:text-muted-foreground h-8 text-sm disabled:opacity-80"
+                            />
+                          </div>
+                        );
+                      })}
+                      {customFields.some(
+                        (f) => !SYSTEM_CUSTOM_FIELD_SET.has(f.field_name)
+                      ) && (
+                        <Button
+                          onClick={saveCustomFields}
+                          disabled={savingCustom}
+                          className="bg-primary hover:bg-primary/90 text-primary-foreground w-full"
+                          size="sm"
+                        >
+                          {savingCustom ? (
+                            <Loader2 className="size-3.5 animate-spin" />
+                          ) : (
+                            <Save className="size-3.5" />
+                          )}
+                          Save Custom Fields
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </TabsContent>
+
+                {/* Orders Tab */}
+                <TabsContent
+                  value="orders"
+                  className="flex-1 overflow-y-auto px-4 py-3"
+                >
+                  {loadingOrders ? (
+                    <div className="flex items-center justify-center py-8">
+                      <Loader2 className="text-primary size-5 animate-spin" />
+                    </div>
+                  ) : orders.length === 0 ? (
+                    <div className="text-muted-foreground flex flex-col items-center justify-center py-8 text-center text-xs">
+                      <ShoppingBag className="mb-2 size-8 opacity-40" />
+                      <p>Nenhum pedido registrado para este contato.</p>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {orders.map((ord) => {
+                        const itemsList = formatOrderSummary(ord.items);
+                        const dateFormatted = ord.created_at
+                          ? new Date(ord.created_at).toLocaleString('pt-BR', {
+                              dateStyle: 'short',
+                              timeStyle: 'short',
+                            })
+                          : '';
+                        const isPaid = VALID_ORDER_STATUSES.has(ord.status);
+                        const isPending = ord.status === 'pending';
+
+                        return (
+                          <div
+                            key={ord.id}
+                            className="border-border bg-muted/40 rounded-lg border p-3 text-xs"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <span className="text-foreground font-semibold">
+                                  {ord.order_number || `#${ord.id.slice(0, 8)}`}
+                                </span>
+                                <span className="text-muted-foreground ml-2">
+                                  {dateFormatted}
+                                </span>
+                              </div>
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                  isPaid
+                                    ? 'bg-emerald-500/10 text-emerald-500'
+                                    : isPending
+                                      ? 'bg-amber-500/10 text-amber-500'
+                                      : 'bg-muted text-muted-foreground'
+                                }`}
+                              >
+                                {isPaid
+                                  ? 'Pago'
+                                  : isPending
+                                    ? 'Aguardando Pagamento'
+                                    : ord.status}
+                              </span>
+                            </div>
+
+                            {itemsList && (
+                              <p className="text-foreground/90 mt-2 font-medium">
+                                {itemsList}
+                              </p>
+                            )}
+
+                            <div className="border-border/60 text-muted-foreground mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-[11px]">
+                              <div>
+                                <span>
+                                  Modalidade:{' '}
+                                  <strong className="text-foreground">
+                                    {ord.delivery_kind === 'retirada'
+                                      ? 'Retirada no balcão'
+                                      : 'Entrega'}
+                                  </strong>
+                                </span>
+                                {ord.delivery_address && (
+                                  <p className="text-muted-foreground mt-0.5 truncate max-w-[260px]">
+                                    📍 {ord.delivery_address}
+                                  </p>
+                                )}
+                              </div>
+                              <span className="text-foreground text-xs font-bold">
+                                {formatCurrency(
+                                  ord.total ?? 0,
+                                  defaultCurrency
+                                )}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </TabsContent>
@@ -792,6 +977,100 @@ export function ContactDetailView({
                           </div>
                         </div>
                       ))}
+                    </div>
+                  )}
+                </TabsContent>
+
+                {/* Orders Tab */}
+                <TabsContent
+                  value="orders"
+                  className="flex-1 overflow-y-auto px-4 py-3"
+                >
+                  {loadingOrders ? (
+                    <div className="flex items-center justify-center py-8">
+                      <Loader2 className="text-primary size-5 animate-spin" />
+                    </div>
+                  ) : orders.length === 0 ? (
+                    <div className="text-muted-foreground flex flex-col items-center justify-center py-8 text-center text-xs">
+                      <ShoppingBag className="mb-2 size-8 opacity-40" />
+                      <p>Nenhum pedido registrado para este contato.</p>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {orders.map((ord) => {
+                        const itemsList = formatOrderSummary(ord.items);
+                        const dateFormatted = ord.created_at
+                          ? new Date(ord.created_at).toLocaleString('pt-BR', {
+                              dateStyle: 'short',
+                              timeStyle: 'short',
+                            })
+                          : '';
+                        const isPaid = VALID_ORDER_STATUSES.has(ord.status);
+                        const isPending = ord.status === 'pending';
+
+                        return (
+                          <div
+                            key={ord.id}
+                            className="border-border bg-muted/40 rounded-lg border p-3 text-xs"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <span className="text-foreground font-semibold">
+                                  {ord.order_number || `#${ord.id.slice(0, 8)}`}
+                                </span>
+                                <span className="text-muted-foreground ml-2">
+                                  {dateFormatted}
+                                </span>
+                              </div>
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                  isPaid
+                                    ? 'bg-emerald-500/10 text-emerald-500'
+                                    : isPending
+                                      ? 'bg-amber-500/10 text-amber-500'
+                                      : 'bg-muted text-muted-foreground'
+                                }`}
+                              >
+                                {isPaid
+                                  ? 'Pago'
+                                  : isPending
+                                    ? 'Aguardando Pagamento'
+                                    : ord.status}
+                              </span>
+                            </div>
+
+                            {itemsList && (
+                              <p className="text-foreground/90 mt-2 font-medium">
+                                {itemsList}
+                              </p>
+                            )}
+
+                            <div className="border-border/60 text-muted-foreground mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-[11px]">
+                              <div>
+                                <span>
+                                  Modalidade:{' '}
+                                  <strong className="text-foreground">
+                                    {ord.delivery_kind === 'retirada'
+                                      ? 'Retirada no balcão'
+                                      : 'Entrega'}
+                                  </strong>
+                                </span>
+                                {ord.delivery_address && (
+                                  <p className="text-muted-foreground mt-0.5 truncate max-w-[260px]">
+                                    📍 {ord.delivery_address}
+                                  </p>
+                                )}
+                              </div>
+                              <span className="text-foreground text-xs font-bold">
+                                {formatCurrency(
+                                  ord.total ?? 0,
+                                  defaultCurrency
+                                )}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </TabsContent>

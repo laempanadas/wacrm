@@ -74,7 +74,7 @@ export interface ProductCatalogEntry {
   aliases: string[];
 }
 
-const CATALOG_PRODUCTS: ProductCatalogEntry[] = [
+export const CATALOG_PRODUCTS: ProductCatalogEntry[] = [
   // Combos
   {
     id: 'combo_quatro_ovomaltine',

@@ -21,6 +21,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createClient } from '@supabase/supabase-js';
 import { saveContactOrderFields } from './custom-fields';
+import { formatOrderSummary, recordOrderConfirmation } from './order-history';
 
 export const ORDERS_PIPELINE_NAME = 'Pedidos Delivery';
 export const ORDERS_INITIAL_STAGE_NAME = 'Novo Pedido';
@@ -528,29 +529,45 @@ export async function createOrderDeal(
   const tagName = selectStatusTagName(Boolean(input.paidOnline));
   await applyContactTag(supabase, ctx, input.contactId, tagName);
 
-  // 8) Salva campos personalizados padronizados do contato (delivery CRM)
+  // 8) Salva campos personalizados e histórico padronizado (delivery CRM)
   if (input.contactId && ctx.accountId) {
     try {
-      await saveContactOrderFields(supabase, ctx.accountId, input.contactId, {
-        enderecoCompleto: input.deliveryAddress,
-        formaPagamento: input.paymentMethod
-          ? paymentMethodLabel(input.paymentMethod)
-          : undefined,
-        itensUltimoPedido:
-          typeof input.items === 'string'
-            ? input.items
-            : Array.isArray(input.items)
-              ? input.items
-                  .map(
-                    (it) =>
-                      `${it.quantity ?? 1}x ${it.title ?? it.name ?? 'Item'}`
-                  )
-                  .join(', ')
-              : undefined,
-      });
+      if (orderRecord?.id) {
+        await recordOrderConfirmation(supabase, {
+          accountId: ctx.accountId,
+          contactId: input.contactId,
+          orderId: String(orderRecord.id),
+          channel: 'whatsapp',
+          deliveryKind: input.deliveryKind ?? 'delivery',
+          deliveryAddress: input.deliveryAddress,
+          paymentMethod: input.paymentMethod,
+          total: input.total,
+          items: Array.isArray(input.items)
+            ? input.items.map((it) => ({
+                id: it.id,
+                title: it.title || it.name,
+                name: it.title || it.name,
+                quantity: it.quantity ?? 1,
+                unitPrice: it.unitPrice,
+                description: it.description,
+              }))
+            : [],
+          customerName: input.customerName,
+          externalReference,
+          dealId,
+        });
+      } else {
+        await saveContactOrderFields(supabase, ctx.accountId, input.contactId, {
+          enderecoCompleto: input.deliveryAddress,
+          formaPagamento: input.paymentMethod
+            ? paymentMethodLabel(input.paymentMethod)
+            : undefined,
+          itensUltimoPedido: formatOrderSummary(input.items) || undefined,
+        });
+      }
     } catch (cfErr) {
       console.warn(
-        '[createOrderDeal] Falha não bloqueante ao salvar campos customizados:',
+        '[createOrderDeal] Falha não bloqueante ao salvar campos customizados/histórico:',
         cfErr
       );
     }

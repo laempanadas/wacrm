@@ -6,25 +6,29 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { formatOrderSummary } from './order-history';
 
 /**
- * Campos personalizados oficiais e padronizados do CRM para Delivery.
+ * Campos personalizados oficiais e canônicos do CRM para Delivery (Migration 048).
  */
-export const STANDARD_DELIVERY_CUSTOM_FIELDS = [
-  'endereco_completo',
+export const CANONICAL_CUSTOM_FIELDS = [
+  'endereco_entrega',
   'bairro',
-  'cidade',
   'ponto_referencia',
-  'forma_pagamento',
-  'itens_ultimo_pedido',
+  'forma_pagamento_preferida',
+  'ultimo_pedido_resumo',
+  'ultimo_pedido_data',
+  'total_pedidos',
 ] as const;
 
-export type StandardDeliveryCustomField =
-  (typeof STANDARD_DELIVERY_CUSTOM_FIELDS)[number];
+export type CanonicalCustomField = (typeof CANONICAL_CUSTOM_FIELDS)[number];
+
+export const STANDARD_DELIVERY_CUSTOM_FIELDS = CANONICAL_CUSTOM_FIELDS;
+export type StandardDeliveryCustomField = CanonicalCustomField;
 
 export interface ContactOrderFieldsInput {
-  itens?: string;
-  itensUltimoPedido?: string;
+  itens?: unknown;
+  itensUltimoPedido?: unknown;
   endereco?: string;
   enderecoCompleto?: string;
   bairro?: string;
@@ -115,19 +119,12 @@ export async function getSavedCustomerAddress(
       .maybeSingle();
     if (contactError || !contact) return null;
 
-    // 1. Tenta buscar em contact_custom_values (endereco_completo prioritário + compatibilidade)
+    // 1. Tenta buscar em contact_custom_values pelo campo canônico endereco_entrega
     const { data: defs, error: defsError } = await supabase
       .from('custom_fields')
       .select('id, field_name')
       .eq('account_id', accountId)
-      .in('field_name', [
-        'endereco_completo',
-        'Endereco_entrega',
-        'endereco',
-        'Endereço',
-        'Endereço de entrega',
-        'Endereco',
-      ]);
+      .in('field_name', ['endereco_entrega']);
     if (defsError) return null;
 
     if (defs && defs.length > 0) {
@@ -222,20 +219,19 @@ export async function saveContactOrderFields(
 
     const byName: Record<string, string> = {};
 
-    // Grava exclusivamente nos campos padrão oficiais de delivery
+    // Grava exclusivamente nos 7 campos canônicos oficiais de delivery
     const fullAddr = (
       fields.enderecoCompleto ||
       parsedAddr.endereco_completo ||
       fields.endereco ||
       ''
     ).trim();
-    if (fullAddr) byName['endereco_completo'] = fullAddr;
+    if (fullAddr && fullAddr.toLowerCase() !== 'retirada') {
+      byName['endereco_entrega'] = fullAddr;
+    }
 
     const bairro = (fields.bairro || parsedAddr.bairro || '').trim();
     if (bairro) byName['bairro'] = bairro;
-
-    const cidade = (fields.cidade || parsedAddr.cidade || '').trim();
-    if (cidade) byName['cidade'] = cidade;
 
     const pontoRef = (
       fields.pontoReferencia ||
@@ -245,10 +241,16 @@ export async function saveContactOrderFields(
     if (pontoRef) byName['ponto_referencia'] = pontoRef;
 
     const payment = (fields.formaPagamento || '').trim();
-    if (payment) byName['forma_pagamento'] = payment;
+    if (payment) {
+      byName['forma_pagamento_preferida'] = payment;
+    }
 
-    const items = (fields.itensUltimoPedido || fields.itens || '').trim();
-    if (items) byName['itens_ultimo_pedido'] = items;
+    const items = formatOrderSummary(
+      fields.itensUltimoPedido ?? fields.itens
+    );
+    if (items) {
+      byName['ultimo_pedido_resumo'] = items;
+    }
 
     const names = Object.keys(byName);
     if (names.length === 0) return;
@@ -280,39 +282,22 @@ export async function saveContactOrderFields(
       );
     }
 
-    const existingNames = new Set(
-      (defs || []).map((d: { field_name: string }) => d.field_name)
-    );
-    const allDefs = [...(defs || [])];
+    if (!defs || defs.length === 0) return;
 
-    // Auto-criação dos campos padrão oficiais caso não existam para a conta
-    const missingStandard = STANDARD_DELIVERY_CUSTOM_FIELDS.filter(
-      (fn) => byName[fn] !== undefined && !existingNames.has(fn)
-    );
+    // Reconta total de pedidos válidos de forma idempotente se aplicável
+    const { count: validOrdersCount } = await supabase
+      .from('orders')
+      .select('id', { count: 'exact', head: true })
+      .eq('account_id', accountId)
+      .eq('contact_id', contactId)
+      .in('status', ['paid', 'payment_approved', 'completed']);
 
-    if (missingStandard.length > 0) {
-      try {
-        const { data: newDefs } = await supabase
-          .from('custom_fields')
-          .insert(
-            missingStandard.map((fn) => ({
-              account_id: accountId,
-              field_name: fn,
-              field_type: 'text',
-            }))
-          )
-          .select('id, field_name');
-        if (newDefs) {
-          allDefs.push(...newDefs);
-        }
-      } catch {
-        // Se já foi inserido concorrentemente, ignora
-      }
+    if (typeof validOrdersCount === 'number' && validOrdersCount > 0) {
+      byName['total_pedidos'] = String(validOrdersCount);
+      byName['ultimo_pedido_data'] = new Date().toISOString();
     }
 
-    if (allDefs.length === 0) return;
-
-    const rows = allDefs
+    const rows = defs
       .filter(
         (d: { id: string; field_name: string }) =>
           byName[d.field_name] !== undefined
@@ -329,9 +314,55 @@ export async function saveContactOrderFields(
       });
     }
   } catch (err) {
-    console.warn(
-      '[saveContactOrderFields] Erro não bloqueante ao salvar campos customizados:',
-      err
+    console.error(
+      '[custom-fields] Falha não bloqueante ao salvar campos customizados:',
+      {
+        contactId,
+        accountId,
+        campos: Object.keys(fields),
+        error: err instanceof Error ? err.message : String(err),
+      }
     );
+  }
+}
+
+/**
+ * Atualiza o perfil e custom fields do contato após a confirmação de um pedido.
+ * Nunca bloqueia nem quebra o fluxo de atendimento em caso de falha.
+ */
+export async function updateContactAfterOrder(
+  supabase: SupabaseClient,
+  accountId: string,
+  contactId: string,
+  order: {
+    deliveryAddress?: string | null;
+    deliveryKind?: 'delivery' | 'retirada';
+    paymentMethod?: string | null;
+    itemsSummary?: string | null;
+    customerName?: string | null;
+  }
+): Promise<void> {
+  try {
+    const cleanSummary = formatOrderSummary(order.itemsSummary);
+    await saveContactOrderFields(supabase, accountId, contactId, {
+      endereco:
+        order.deliveryKind !== 'retirada' && order.deliveryAddress
+          ? order.deliveryAddress.trim()
+          : undefined,
+      enderecoCompleto:
+        order.deliveryKind !== 'retirada' && order.deliveryAddress
+          ? order.deliveryAddress.trim()
+          : undefined,
+      formaPagamento: order.paymentMethod ?? undefined,
+      itens: cleanSummary || undefined,
+      itensUltimoPedido: cleanSummary || undefined,
+      nomeCliente: order.customerName ?? undefined,
+    });
+  } catch (err) {
+    console.error('[updateContactAfterOrder] Erro ao sincronizar contato pós-pedido:', {
+      contactId,
+      accountId,
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 }

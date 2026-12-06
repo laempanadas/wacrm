@@ -7,7 +7,6 @@ import { groundCatalogOrder } from '@/lib/flows/catalog-order';
 import { hasValidatedQuantifiedOrderIntent } from './order-intent';
 import {
   advanceOrderDraft,
-  orderSummary,
   type OrderDraft,
 } from './order-draft';
 import { createOrderWithMercadoPago } from './create-order-with-mercado-pago';
@@ -15,6 +14,12 @@ import {
   getSavedCustomerAddress,
   saveContactOrderFields,
 } from './custom-fields';
+import {
+  formatOrderSummary,
+  getCustomerLastOrder,
+  isRepeatOrderIntent,
+  rebuildOrderFromLastOrder,
+} from './order-history';
 import { applyContactTag, TAG_HUMANO } from './create-order';
 import { sendTextMessage } from '@/lib/whatsapp/meta-api';
 import { sendWhatsAppPaymentMessage } from '@/lib/whatsapp/payment-message';
@@ -468,8 +473,10 @@ export async function processFreeTextOrderInbound(
           existingState.stage === 'payment_created' ||
           Boolean(existingState.deliveryAddress))
     );
+    const repeatRequested = isRepeatOrderIntent(ctx.inboundText);
     if (
       !hasActiveDraft &&
+      !repeatRequested &&
       !hasOrderIntent(ctx.inboundText) &&
       (!QUANTITY_CANDIDATE.test(ctx.inboundText) ||
         !hasValidatedQuantifiedOrderIntent(
@@ -578,6 +585,92 @@ export async function processFreeTextOrderInbound(
       total: 0,
     };
     let previous = claim.state?.id ? (claim.state as OrderDraft) : initial;
+
+    // LÓGICA DE RECOMPRA: Se o cliente pediu "o mesmo de sempre" / repetir pedido
+    if (repeatRequested && (previous.items.length === 0 || previous.stage === 'payment_created')) {
+      const lastOrder = await getCustomerLastOrder(
+        db,
+        ctx.accountId,
+        ctx.contactRecord.id
+      );
+      if (lastOrder && (lastOrder.items.length > 0 || lastOrder.itemsSummary)) {
+        const catalog = await loadOrderCatalog(db, ctx.accountId);
+        const unavailableCatalog = await loadUnavailableMenuEntries(
+          db,
+          ctx.accountId
+        );
+        const reorder = rebuildOrderFromLastOrder(
+          lastOrder,
+          catalog,
+          unavailableCatalog
+        );
+
+        if (!reorder.ok) {
+          if (reorder.reason === 'item_paused') {
+            const altText = reorder.availableAlternatives?.length
+              ? ` Sabores disponíveis no momento: ${reorder.availableAlternatives.join(', ')}.`
+              : '';
+            const msg = `O sabor ${reorder.item} do seu pedido anterior está pausado no momento.${altText}\nGostaria de trocar por outro sabor ou fazer um novo pedido?`;
+            await sendAndRecord(
+              ctx,
+              `reorder-paused:${ctx.inboundMessageId}`,
+              msg,
+              undefined,
+              markOutboundAccepted
+            );
+            await completeTurn(ctx, previous);
+            return { handled: true, outcome: 'unavailable_items' };
+          }
+          const cleanSummary =
+            formatOrderSummary(
+              lastOrder.items.length > 0 ? lastOrder.items : lastOrder.itemsSummary,
+              catalog
+            ) || lastOrder.itemsSummary;
+          const msg = cleanSummary
+            ? `Seu último pedido foi: ${cleanSummary}.\nO que você gostaria de pedir hoje?`
+            : 'O que você gostaria de pedir hoje?';
+          await sendAndRecord(
+            ctx,
+            `reorder-missing:${ctx.inboundMessageId}`,
+            msg,
+            undefined,
+            markOutboundAccepted
+          );
+          await completeTurn(ctx, previous);
+          return { handled: true, outcome: 'unavailable_items' };
+        }
+
+        // Reordenação aprovada: monta rascunho com preços atuais recalculados e endereço salvo
+        const reorderedDraft: OrderDraft = {
+          id: previous.id || claim.id,
+          version: (previous.version || 0) + 1,
+          items: reorder.items,
+          unresolved: [],
+          stage:
+            reorder.deliveryKind === 'retirada' || reorder.deliveryAddress
+              ? 'awaiting_confirmation'
+              : 'awaiting_address',
+          deliveryKind: reorder.deliveryKind,
+          deliveryAddress: reorder.deliveryAddress,
+          total: reorder.total,
+        };
+        await saveDraft(ctx, reorderedDraft);
+        const modalText =
+          reorder.deliveryKind === 'retirada'
+            ? 'Modalidade: Retirada no balcão'
+            : `Entrega no endereço: ${reorder.deliveryAddress}`;
+        const reply = `Montei seu pedido com o mesmo de sempre!\n\n${reorder.summary}\nTotal: R$ ${reorder.total.toFixed(2).replace('.', ',')} (Frete GRÁTIS)\n${modalText}\n\nResponda CONFIRMO O PEDIDO para finalizar e receber o link de pagamento.`;
+        await sendAndRecord(
+          ctx,
+          `reorder-ok:${ctx.inboundMessageId}`,
+          reply,
+          undefined,
+          markOutboundAccepted
+        );
+        await completeTurn(ctx, reorderedDraft);
+        return { handled: true, outcome: 'confirmation_requested' };
+      }
+    }
     if (
       previous.items.length &&
       hasOrderIntent(newOrderText(ctx.inboundText))
@@ -703,7 +796,7 @@ export async function processFreeTextOrderInbound(
     const customerName = ctx.contactRecord.name || ctx.contactName || 'Cliente';
     const resolvedDeliveryKind = draft.deliveryKind ?? 'delivery';
     await saveContactOrderFields(db, ctx.accountId, ctx.contactRecord.id, {
-      itens: orderSummary(draft),
+      itens: formatOrderSummary(draft.items),
       endereco:
         resolvedDeliveryKind !== 'retirada' &&
         isCompleteDeliveryAddress(draft.deliveryAddress || '')

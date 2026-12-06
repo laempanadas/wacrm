@@ -1,20 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
-  STANDARD_DELIVERY_CUSTOM_FIELDS,
+  CANONICAL_CUSTOM_FIELDS,
   parseAddressComponents,
   saveContactOrderFields,
 } from './custom-fields';
 
-describe('STANDARD_DELIVERY_CUSTOM_FIELDS', () => {
-  it('contém a lista completa dos 6 campos oficiais', () => {
-    expect(STANDARD_DELIVERY_CUSTOM_FIELDS).toEqual([
-      'endereco_completo',
+describe('CANONICAL_CUSTOM_FIELDS', () => {
+  it('contém a lista completa dos 7 campos canônicos oficiais', () => {
+    expect(CANONICAL_CUSTOM_FIELDS).toEqual([
+      'endereco_entrega',
       'bairro',
-      'cidade',
       'ponto_referencia',
-      'forma_pagamento',
-      'itens_ultimo_pedido',
+      'forma_pagamento_preferida',
+      'ultimo_pedido_resumo',
+      'ultimo_pedido_data',
+      'total_pedidos',
     ]);
   });
 });
@@ -97,7 +98,11 @@ describe('saveContactOrderFields and getSavedCustomerAddress', () => {
             return row;
           });
         }
-        return rows().filter((r) => filters.every(([k, v]) => r[k] === v));
+        return rows().filter((r) =>
+          filters.every(([k, v]) =>
+            Array.isArray(v) ? v.includes(r[k]) : r[k] === v
+          )
+        );
       };
 
       const q = {
@@ -120,9 +125,13 @@ describe('saveContactOrderFields and getSavedCustomerAddress', () => {
     return { from } as unknown as SupabaseClient;
   }
 
-  it('salva campos customizados padronizados criando definições ausentes', async () => {
+  it('salva campos customizados padronizados em definições existentes', async () => {
     const tables: Record<string, Row[]> = {
-      custom_fields: [],
+      custom_fields: CANONICAL_CUSTOM_FIELDS.map((f, i) => ({
+        id: `f-${i}`,
+        account_id: 'acc-1',
+        field_name: f,
+      })),
       contact_custom_values: [],
     };
     const db = fakeDb(tables);
@@ -133,7 +142,6 @@ describe('saveContactOrderFields and getSavedCustomerAddress', () => {
       itensUltimoPedido: '2x Empanada de Carne',
     });
 
-    expect(tables.custom_fields.length).toBeGreaterThanOrEqual(1);
     expect(tables.contact_custom_values.length).toBeGreaterThanOrEqual(1);
   });
 });
