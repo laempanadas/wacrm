@@ -19,8 +19,12 @@ import {
   parseAiTotal,
   resolveAiPayment,
 } from './auto-payment';
-import { checkZeroTokenMatch } from './fast-path';
-import { TEMPLATE_LIMIT_REACHED } from '@/lib/orders/delivery-templates';
+import { checkZeroTokenMatch, hasOrderIntent } from './fast-path';
+import {
+  STORE_PIX_HOLDER,
+  STORE_PIX_KEY,
+  TEMPLATE_LIMIT_REACHED,
+} from '@/lib/orders/delivery-templates';
 import {
   handleConversationHandoff,
   hasActiveHuman,
@@ -300,7 +304,8 @@ export async function dispatchInboundToAiReply(
       '\n\nAttendant workflow & tools:\n' +
       '- Whenever the customer orders items, removes/changes items, asks for delivery/retirada or provides an address, call `atualizar_rascunho_pedido` so the server calculates exact prices from `menu_items` with frete GRÁTIS (R$ 0,00). Never do price math manually.\n' +
       '- Use `consultar_cardapio` if you need live catalog details or confirmed store policies. Never offer paused/unavailable items and never invent hours, delivery ETA, Pluxee/VR or cash-on-delivery.\n' +
-      '- When a cart is ready (`awaiting_confirmation`), show the verified items, frete GRÁTIS and exact total, and ask the customer to send `CONFIRMO O PEDIDO` to receive the Mercado Pago payment link.\n' +
+      '- Follow a natural, welcoming 3-step attendant flow: (1) Greeting & flavor/combo selection — welcome the customer warmly and help choose flavors/combos WITHOUT mentioning payment, Pix, or card machines on the initial greeting (unless the customer explicitly asks how to pay); if they order a Combo without naming its flavors, ask which 4 (or 8) flavors they want; (2) Delivery mode & address — show items + subtotal and ask ENTREGA (frete GRÁTIS: Rua, Número e Bairro) or RETIRADA (Av. Industrial, 750); (3) Order closing (`awaiting_confirmation`) — ONLY once items and address/mode are ready, present the verified summary, frete GRÁTIS, exact total, and the structured payment options (Link Oficial Seguro Mercado Pago — Cartão ou Pix Copia e Cola — or Chave Pix ' +
+      `${STORE_PIX_KEY} — ${STORE_PIX_HOLDER}, politely noting that for delivery payment is completed before dispatch because our delivery partner only delivers and does not carry a card machine), and ask the customer to send \`CONFIRMO O PEDIDO\` so the kitchen confirms flavor availability and sends the payment.\n` +
       '- For audio messages without transcription, politely explain you read only text and ask the customer to type their order/question without closing the cart. For image/receipt messages without confirmation, acknowledge receipt and call `transferir_atendente(reason: "payment_review")` if payment verification is needed — never mark payment approved from customer messages or images.\n\n' +
       'Payment control: when an existing confirmed order total (stage=payment_created) is explicitly requested to resend, you may append exactly one [TOTAL:xxx.xx] using positive BRL with two decimal digits and no spaces. Never append [TOTAL:xxx.xx] before the customer confirms an order. This is only a validation request, never authorization or proof of payment. Never invent totals, checkout URLs, items, address or customer consent. For missing items, address or confirmation, ask one clarifying question instead of handing off solely for missing order information. The server alone validates and sends the real payment button.';
 
@@ -319,12 +324,32 @@ export async function dispatchInboundToAiReply(
     } catch (genErr) {
       await toolExecutor.releaseTurnLockIfNeeded();
       const toolStateOnErr = toolExecutor.getState();
-      const fallback = checkZeroTokenMatch(latestText);
+      // Check the entire trailing customer burst so a "Boa noite" sent right
+      // after a site/text order never masks `hasOrderIntent` with a greeting.
+      let trailingUserBurst = '';
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].role !== 'user') break;
+        trailingUserBurst = trailingUserBurst
+          ? `${messages[i].content}\n${trailingUserBurst}`
+          : messages[i].content;
+      }
+      const fallback = hasOrderIntent(trailingUserBurst)
+        ? { matched: false, response: null }
+        : checkZeroTokenMatch(latestText);
+      const lastAssistantMsg = [...messages]
+        .reverse()
+        .find((m) => m.role === 'assistant');
       if (
         !toolStateOnErr.draftChanged &&
         fallback.matched &&
         fallback.response
       ) {
+        if (
+          lastAssistantMsg &&
+          lastAssistantMsg.content.trim() === fallback.response.trim()
+        ) {
+          return 'skipped';
+        }
         console.warn(
           '[ai auto-reply] provider failed, using resilient template fallback:',
           genErr instanceof Error ? genErr.message : genErr

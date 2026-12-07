@@ -16,7 +16,7 @@ export const STORE_FAQ: Readonly<StoreFaqConfig> = Object.freeze({
   taxa_entrega: 'A entrega é GRÁTIS, sem taxa adicional e sem valor mínimo.',
   horario: null,
   como_pagar:
-    'Para pagar, use o link do seu pedido no Mercado Pago. Para obter o Pix Copia e Cola, escolha Pix no checkout. O link gerado não significa que o pagamento foi aprovado.',
+    'O pagamento do delivery é antecipado e 100% seguro pelo link oficial do Mercado Pago (aceita Cartão de Crédito ou Pix Copia e Cola) ou via Pix direto (chave celular 11 952906285 — Banco iFood, enviando o comprovante aqui). Nosso entregador apenas realiza a entrega e não leva maquininha. O link gerado não significa que o pagamento já foi aprovado.',
   formas_pagamento: null,
   pagar_na_entrega: null,
   pluxee: null,

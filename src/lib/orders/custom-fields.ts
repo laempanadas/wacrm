@@ -119,16 +119,29 @@ export async function getSavedCustomerAddress(
       .maybeSingle();
     if (contactError || !contact) return null;
 
-    // 1. Tenta buscar em contact_custom_values pelo campo canônico endereco_entrega
+    // 1. Tenta buscar em contact_custom_values (endereco_entrega canônico + compatibilidade legada)
     const { data: defs, error: defsError } = await supabase
       .from('custom_fields')
       .select('id, field_name')
       .eq('account_id', accountId)
-      .in('field_name', ['endereco_entrega']);
+      .in('field_name', [
+        'endereco_entrega',
+        'endereco_completo',
+        'Endereco_entrega',
+        'endereco',
+        'Endereço',
+        'Endereço de entrega',
+        'Endereco',
+      ]);
     if (defsError) return null;
 
     if (defs && defs.length > 0) {
-      const fieldIds = defs.map((d: { id: string }) => d.id);
+      const sortedDefs = [...defs].sort(
+        (a: { field_name?: string }, b: { field_name?: string }) =>
+          (a.field_name === 'endereco_entrega' ? 0 : 1) -
+          (b.field_name === 'endereco_entrega' ? 0 : 1)
+      );
+      const fieldIds = sortedDefs.map((d: { id: string }) => d.id);
       const { data: val, error: valueError } = await supabase
         .from('contact_custom_values')
         .select('value')

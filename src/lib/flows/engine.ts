@@ -27,6 +27,12 @@ import {
 } from '@/lib/orders/text-order-flow';
 import { PEDIDO_EMPANADAS_FLOW } from './pedido-empanadas-flow';
 import { loadOrderCatalog } from '@/lib/orders/order-catalog';
+import { loadUnavailableMenuEntries } from '@/lib/orders/unavailable-menu';
+import { productNameFromCardapio } from '@/lib/cardapio/product-names';
+import {
+  DELIVERY_PAYMENT_POLICY_SHORT,
+  buildSafePaymentMessageBody,
+} from '@/lib/orders/delivery-templates';
 import { isCompleteDeliveryAddress } from '@/lib/orders/text-order-parser';
 import { classifyFaq, faqResponse } from '@/lib/orders/store-faq';
 import { groundCatalogOrder } from './catalog-order';
@@ -615,7 +621,8 @@ async function sendListAndSuspend(
 async function executeHandoff(
   db: AdminClient,
   run: FlowRunRow,
-  node: Pick<FlowNodeRow, 'node_key' | 'config'>
+  node: Pick<FlowNodeRow, 'node_key' | 'config'>,
+  customWaitingText?: string
 ): Promise<void> {
   const cfg = node.config as { assign_to?: string; note?: string };
   if (
@@ -638,13 +645,18 @@ async function executeHandoff(
   });
   // A successful payment CTA already acknowledged checkout; do not append
   // a redundant generic notice at the flow's final handoff node.
-  if (run.conversation_id && run.contact_id && !run.vars.link_mercado_pago)
+  if (
+    run.conversation_id &&
+    run.contact_id &&
+    !run.vars.link_mercado_pago &&
+    customWaitingText !== ''
+  )
     await sendHandoffNotice(
       db,
       run.account_id,
       run.conversation_id,
       `handoff:${run.id}:waiting`,
-      HANDOFF_WAITING,
+      customWaitingText ?? HANDOFF_WAITING,
       (text) =>
         engineSendText({
           accountId: run.account_id,
@@ -711,7 +723,8 @@ async function advanceFromNodeKey(
   db: AdminClient,
   run: FlowRunRow,
   startNodeKey: string,
-  nodes: Map<string, FlowNodeRow>
+  nodes: Map<string, FlowNodeRow>,
+  options?: { requireRestaurantConfirmation?: boolean }
 ): Promise<{ outcome: 'advanced' | 'completed' | 'handed_off' }> {
   let currentKey: string | null = startNodeKey;
   for (let safety = 0; safety < 64; safety += 1) {
@@ -755,7 +768,23 @@ async function advanceFromNodeKey(
           node.node_key === 'link_pagamento'
             ? await engineSendPayment({
                 ...sendArgs,
-                bodyText: `La Empanadas — Pedido ${run.vars.order_id}\nTotal: ${formatBRLNumber(Number(run.vars.total))}\nPague com segurança pelo Mercado Pago.`,
+                bodyText: buildSafePaymentMessageBody({
+                  header: `🫔 *La Empanadas — Pedido ${run.vars.order_id}*`,
+                  itemsSummary:
+                    typeof run.vars.itens_lista === 'string'
+                      ? run.vars.itens_lista
+                      : undefined,
+                  totalFormatted: formatBRLNumber(Number(run.vars.total)),
+                  deliveryKind: 'delivery',
+                  deliveryAddress:
+                    typeof run.vars.endereco === 'string'
+                      ? run.vars.endereco
+                      : undefined,
+                  observations:
+                    typeof run.vars.observacoes === 'string'
+                      ? run.vars.observacoes
+                      : undefined,
+                }),
                 buttonUrl: String(run.vars.link_mercado_pago ?? ''),
                 effectKey: `flow:${run.id}:payment`,
               })
@@ -1056,6 +1085,88 @@ async function advanceFromNodeKey(
 
           // Grounded lines are frozen at intake; never infer titles or prices here.
           const mpItems = itens as Item[];
+
+          if (options?.requireRestaurantConfirmation && run.conversation_id) {
+            const draftPayload = {
+              id: run.id,
+              version: 1,
+              items: mpItems.map((it) => ({
+                id: it.id || it.title,
+                title: it.title,
+                quantity: it.quantity,
+                unitPrice: it.unitPrice,
+                totalPrice:
+                  (Math.round(it.unitPrice * 100) * it.quantity) / 100,
+              })),
+              unresolved: [],
+              stage: 'awaiting_restaurant' as const,
+              deliveryKind: validDelivery,
+              ...(orderAddress ? { deliveryAddress: orderAddress } : {}),
+              total: orderTotal,
+              cartUpdatedAt: new Date().toISOString(),
+            };
+            const { data: existingDraft } = await db
+              .from('order_drafts')
+              .select('id')
+              .eq('account_id', run.account_id)
+              .eq('conversation_id', run.conversation_id)
+              .maybeSingle();
+            if (existingDraft?.id) {
+              await db
+                .from('order_drafts')
+                .update({
+                  contact_id: run.contact_id,
+                  state: draftPayload,
+                  processing_message_id: null,
+                  updated_at: new Date().toISOString(),
+                })
+                .eq('id', existingDraft.id);
+            } else {
+              await db.from('order_drafts').insert({
+                account_id: run.account_id,
+                conversation_id: run.conversation_id,
+                contact_id: run.contact_id,
+                state: draftPayload,
+                processing_message_id: null,
+                updated_at: new Date().toISOString(),
+              });
+            }
+            const itemsLines = mpItems
+              .map((it, idx) => `${idx + 1}. ${it.quantity}x ${it.title}`)
+              .join('\n');
+            const modalLine =
+              validDelivery === 'retirada'
+                ? '🛍️ *Modalidade:* Retirada na loja (Av. Industrial, 750)'
+                : `🚚 *Entrega:* GRÁTIS\n📍 *Endereço:* ${orderAddress}`;
+            const awaitingMsg =
+              `✅ *Pedido anotado!*\n` +
+              `${itemsLines}\n` +
+              `${modalLine}\n` +
+              `💵 *Total: ${formatBRLNumber(orderTotal)}*\n\n` +
+              `⏳ *Só um instante!* Vamos confirmar na cozinha se todos os sabores escolhidos ainda estão disponíveis e já enviamos por aqui o *Botão Seguro do Mercado Pago* (Cartão ou Pix Copia e Cola) e nossa *Chave Pix*!\n\n` +
+              (validDelivery === 'retirada'
+                ? '🔒 _Você poderá pagar online com segurança pelo Mercado Pago/Pix ou na retirada._'
+                : DELIVERY_PAYMENT_POLICY_SHORT);
+            await engineSendText({
+              accountId: run.account_id,
+              userId: run.user_id,
+              conversationId: run.conversation_id,
+              contactId: run.contact_id!,
+              text: awaitingMsg,
+            });
+            await executeHandoff(
+              db,
+              run,
+              {
+                ...node,
+                config: {
+                  note: `🫔 Confirmar sabores e enviar pagamento — Cliente: ${customerName} | Total: ${formatBRLNumber(orderTotal)}`,
+                },
+              },
+              ''
+            );
+            return { outcome: 'handed_off' };
+          }
 
           // Linearization point AFTER catalog/contact I/O, BEFORE CRM/gateway.
           // The RPC locks the run and checks its exact snapshot and revision.
@@ -1365,7 +1476,9 @@ export async function dispatchInboundToFlows(
         };
       }
       const nodes = await loadAllNodes(db, activeRun.flow_id);
-      return await handleReplyForActiveRun(db, activeRun, input.message, nodes);
+      return await handleReplyForActiveRun(db, activeRun, input.message, nodes, {
+        requireRestaurantConfirmation: input.requireRestaurantConfirmation,
+      });
     }
 
     const flow = await findEntryFlow(
@@ -1394,7 +1507,8 @@ async function handleReplyForActiveRun(
   db: AdminClient,
   run: FlowRunRow,
   message: ParsedInbound,
-  nodes: Map<string, FlowNodeRow>
+  nodes: Map<string, FlowNodeRow>,
+  options?: { requireRestaurantConfirmation?: boolean }
 ): Promise<DispatchInboundResult> {
   const flow = await loadFlow(db, run.flow_id);
   if (
@@ -1569,7 +1683,7 @@ async function handleReplyForActiveRun(
       if (!(await transitionFlowRun(db, run, { reprompt_count: 0 })))
         return { consumed: true, flow_run_id: run.id, outcome: 'advanced' };
     }
-    const outcome = await advanceFromNodeKey(db, run, matched, nodes);
+    const outcome = await advanceFromNodeKey(db, run, matched, nodes, options);
     return {
       consumed: true,
       flow_run_id: run.id,
@@ -1716,12 +1830,54 @@ async function startNewRun(
   if (!inserted) return { consumed: true, outcome: 'handed_off' };
   const run = inserted as FlowRunRow;
   if (catalogError) {
-    await executeHandoff(db, run, {
-      node_key: 'catalog_review',
-      config: {
-        note: `Revisar pedido integral preservado em catalog_inbound: ${catalogError}`,
+    let customNotice: string | undefined;
+    if (input.message.kind === 'catalog_order') {
+      try {
+        const unavailable = await loadUnavailableMenuEntries(
+          db,
+          input.accountId
+        );
+        const pausedNames: string[] = [];
+        for (const line of input.message.items) {
+          const resolvedName = (
+            line.name ??
+            productNameFromCardapio(line.retailer_id) ??
+            line.retailer_id
+          )
+            .trim()
+            .toLocaleLowerCase('pt-BR');
+          const skuNorm = line.retailer_id
+            .trim()
+            .toLocaleLowerCase('pt-BR')
+            .replace(/\s+/g, '');
+          const hit = unavailable.find(
+            (u) =>
+              u.id.toLocaleLowerCase('pt-BR').replace(/\s+/g, '') === skuNorm ||
+              [u.nome, ...u.aliases].some(
+                (a) => a.trim().toLocaleLowerCase('pt-BR') === resolvedName
+              )
+          );
+          if (hit) pausedNames.push(hit.nome);
+        }
+        if (pausedNames.length > 0) {
+          const namesText = Array.from(new Set(pausedNames)).join(', ');
+          customNotice = `No momento estamos sem *${namesText}* disponível no cardápio.\nUm atendente já vai te responder para ajudar a escolher outro sabor!`;
+        }
+      } catch {
+        // Fall back to default waiting notice if unavailable lookup fails.
+      }
+    }
+    await executeHandoff(
+      db,
+      run,
+      {
+        node_key: 'catalog_review',
+        config: {
+          note: `Revisar pedido integral preservado em catalog_inbound: ${catalogError}`,
+        },
       },
-    });
+      customNotice
+    );
     return { consumed: true, flow_run_id: run.id, outcome: 'handed_off' };
   }
   await logEvent(db, run.id, 'started', flow.entry_node_id, {
@@ -1736,7 +1892,13 @@ async function startNewRun(
     console.error('[flows] execution_count rpc error:', incErr.message);
   }
 
-  const outcome = await advanceFromNodeKey(db, run, flow.entry_node_id!, nodes);
+  const outcome = await advanceFromNodeKey(
+    db,
+    run,
+    flow.entry_node_id!,
+    nodes,
+    { requireRestaurantConfirmation: input.requireRestaurantConfirmation }
+  );
   return {
     consumed: true,
     flow_run_id: run.id,

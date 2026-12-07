@@ -1,5 +1,6 @@
 import type { ProductCatalogEntry } from '@/lib/orders/text-order-parser';
 import type { Item } from '@/lib/orders/create-order-with-mercado-pago';
+import { productNameFromCardapio } from '@/lib/cardapio/product-names';
 
 interface CatalogLine {
   retailer_id: string;
@@ -21,11 +22,16 @@ export function groundCatalogOrder(
     // A UUID is an authoritative identifier: never repair a wrong UUID by name.
     const normalize = (value: string) =>
       value.trim().toLocaleLowerCase('pt-BR');
-    const name = normalize(line.name ?? line.retailer_id);
+    const resolvedCardapioName = productNameFromCardapio(line.retailer_id);
+    const name = normalize(
+      line.name ?? resolvedCardapioName ?? line.retailer_id
+    );
+    const skuNorm = normalize(line.retailer_id).replace(/\s+/g, '');
     const matches = catalog.filter((entry) =>
       uuid.test(line.retailer_id)
         ? entry.id === line.retailer_id
-        : [entry.nome, ...entry.aliases].some(
+        : normalize(entry.id).replace(/\s+/g, '') === skuNorm ||
+          [entry.nome, ...entry.aliases].some(
             (alias) => normalize(alias) === name
           )
     );

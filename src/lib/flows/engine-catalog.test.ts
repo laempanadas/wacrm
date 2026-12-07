@@ -712,11 +712,16 @@ describe('catalog engine safety', () => {
     );
     expect(mocks.payment).toHaveBeenCalledWith(
       expect.objectContaining({
-        bodyText:
-          'La Empanadas — Pedido order\nTotal: R$ 29,00\nPague com segurança pelo Mercado Pago.',
         buttonUrl: 'https://pay.example/checkout',
       })
     );
+    const sentBody = String(mocks.payment.mock.calls[0]?.[0]?.bodyText ?? '');
+    expect(sentBody).toContain('La Empanadas — Pedido order');
+    expect(sentBody).toContain('Total: R$ 29,00');
+    expect(sentBody).toContain('Pague com segurança pelo Mercado Pago');
+    expect(sentBody).toContain('Pix Copia e Cola');
+    expect(sentBody).toContain('11 952906285');
+    expect(sentBody).not.toContain('https://pay.example/checkout');
   });
   it.each(['unavailable', 'price_changed'])(
     'blocks confirmation when the live catalog is %s',

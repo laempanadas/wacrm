@@ -7,7 +7,7 @@ export function classifyNote(text: string): 'safe' | 'review' {
     .replace(/\p{P}+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  return /^(?:(?:bem|mal) passadas?|ao ponto|sem (?:cebola|azeitona|ovo|pimenta)|cortada ao meio|bem assada)$/.test(
+  return /^(?:(?:bem|mal) passadas?|ao ponto|sem (?:cebola|azeitona|ovo|pimenta)|cortada ao meio|bem assada|sabores do combo\b.+)$/.test(
     note
   )
     ? 'safe'

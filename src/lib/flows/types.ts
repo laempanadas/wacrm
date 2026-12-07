@@ -337,6 +337,7 @@ export interface DispatchInboundInput {
   contactId: string;
   conversationId: string;
   message: ParsedInbound;
+  requireRestaurantConfirmation?: boolean;
 }
 
 export interface DispatchInboundResult {

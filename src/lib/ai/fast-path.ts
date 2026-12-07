@@ -12,7 +12,10 @@ import {
   TEMPLATE_HORARIO_FUNCIONAMENTO,
   TEMPLATE_FORMAS_PAGAMENTO,
 } from '@/lib/orders/delivery-templates';
-import { hasOrderIntent } from '@/lib/orders/text-order-parser';
+import {
+  hasOrderIntent,
+  isOrderOpeningWithoutItems,
+} from '@/lib/orders/text-order-parser';
 
 export { hasOrderIntent };
 
@@ -46,6 +49,18 @@ export function checkZeroTokenMatch(messageText: string): FastPathMatch {
   }
 
   const normalized = normalizeText(messageText);
+
+  if (
+    isOrderOpeningWithoutItems(messageText) &&
+    !normalized.includes('hora') &&
+    !normalized.includes('paga') &&
+    !normalized.includes('pix')
+  ) {
+    return {
+      matched: true,
+      response: TEMPLATE_ATENDIMENTO_CARDAPIO,
+    };
+  }
 
   // PADRÃO 1: Status/Atendimento ("Estão atendendo?", "Aberto?", "Boa noite")
   if (

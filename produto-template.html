@@ -9,7 +9,7 @@
        SEO META TAGS - OTIMIZADAS PARA PRODUTO
        ======================================== -->
   <title>{{PRODUTO_NOME}} | La Empanadas - Delivery Santo André</title>
-  <meta name="description" content="{{PRODUTO_DESCRICAO_SEO}} Peça online via WhatsApp com entrega rápida em Santo André. Frete grátis acima de R$ 100.">
+  <meta name="description" content="{{PRODUTO_DESCRICAO_SEO}} Peça online via WhatsApp com entrega rápida em Santo André. Frete grátis em todos os pedidos.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <link rel="canonical" href="{{CANONICAL_URL}}">
   <meta name="language" content="pt-BR">
@@ -233,8 +233,8 @@
 
     <!-- Botão WhatsApp - MANTÉM FLUXO EXISTENTE -->
     <section class="mt-8">
-      <a href="https://api.whatsapp.com/send?phone=551126690644&text=Ol%C3%A1%2C%20quero%20pedir%20{{PRODUTO_NOME_ENCODED}}%20na%20La%20Empanadas." 
-         target="_blank" 
+      <a href="https://api.whatsapp.com/send?phone=551126690644&text=Ol%C3%A1%2C%20quero%20pedir%20{{PRODUTO_NOME_ENCODED}}%20na%20La%20Empanadas."
+         target="_blank"
          rel="noopener noreferrer"
          class="btn bg-green-600 hover:bg-green-700 text-white border-none w-full py-4 rounded-xl flex items-center justify-center gap-2 text-base font-semibold"
          aria-label="Pedir {{PRODUTO_NOME}} via WhatsApp"
@@ -338,12 +338,11 @@
           <gmp-place-autocomplete id="endereco-cliente" placeholder="Digite a rua, número e cidade..." requested-region="BR" className="w-full bg-muted border-border text-foreground placeholder:text-muted-foreground h-8 text-sm" onChange={(e) => setForm({ ...form, endereco: e.target.value })} disabled={editingId !== null} class="bg-muted border-border text-foreground placeholder:text-muted-foreground h-8 text-sm" required />
         </div>
         <div class="form-control">
-          <label class="label py-1" for="pagamento-cliente"><span class="label-text font-semibold text-gray-700 text-xs">Forma de Pagamento</span></label>
-          <p class="text-[11px] text-gray-500 mb-1">Pix é a forma mais rápida para finalizar o pedido.</p>
+          <label class="label py-1" for="pagamento-cliente"><span class="label-text font-semibold text-gray-700 text-xs">Forma de Pagamento (Antecipado e Seguro)</span></label>
+          <p class="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg p-2 mb-2">🔒 <strong>Pague com segurança via Mercado Pago ou Pix:</strong> após confirmarmos os sabores no WhatsApp, enviamos o link oficial seguro do Mercado Pago (Cartão ou Pix Copia e Cola) ou nossa chave Pix. <em>Nosso entregador apenas entrega e não leva maquininha.</em></p>
           <select id="pagamento-cliente" class="select select-bordered select-sm w-full bg-gray-50 border-gray-200" required>
-            <option value="Pix">Pix</option>
-            <option value="Cartão de Crédito">Cartão de Crédito</option>
-            <option value="Dinheiro">Dinheiro (na entrega)</option>
+            <option value="Pix (Mercado Pago ou Chave Pix)">Pix (Mercado Pago ou Chave Pix)</option>
+            <option value="Cartão Online (Link Seguro Mercado Pago)">Cartão Online (Link Seguro Mercado Pago)</option>
           </select>
         </div>
         <div class="modal-action mt-6">

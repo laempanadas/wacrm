@@ -36,8 +36,16 @@ export function normalizeSiteOrderText(text: string): string {
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
 
-    // Ignora cabeçalho do site
-    if (/^\*?\s*LA\s+EMPANADAS\s*[-–—]\s*NOVO\s+PEDIDO\s*\*?$/i.test(trimmed)) {
+    // Ignora cabeçalho e rodapé padrão do site
+    if (/^\*?\s*LA\s+EMPANADAS\s*[-–—]\s*NOVO\s+PEDIDO\b/i.test(trimmed)) {
+      continue;
+    }
+    const plainTrimmed = trimmed
+      .replace(/^[_*~]+|[_*~]+$/g, '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim();
+    if (/^por favor,?\s*confirme\s+meu\s+pedido\b/i.test(plainTrimmed)) {
       continue;
     }
 
@@ -52,7 +60,12 @@ export function normalizeSiteOrderText(text: string): string {
         .replace(/[\u0300-\u036f]/g, '');
       const value = stripMarkdownBold(labelMatch[2]);
 
-      if (label === 'itens' || label === 'pedido' || label === 'produtos') {
+      if (
+        label === 'itens' ||
+        label === 'itens do pedido' ||
+        label === 'pedido' ||
+        label === 'produtos'
+      ) {
         section = 'items';
         if (value) {
           const cleanedItem = cleanSiteItemLine(value);
@@ -72,6 +85,8 @@ export function normalizeSiteOrderText(text: string): string {
         label === 'frete' ||
         label === 'total' ||
         label === 'valor total' ||
+        label === 'total estimado' ||
+        label === 'valor estimado' ||
         label === 'pagamento' ||
         label === 'forma de pagamento'
       ) {
@@ -98,15 +113,28 @@ export function normalizeSiteOrderText(text: string): string {
         continue;
       }
 
-      if (label === 'endereco' || label === 'endereco de entrega') {
+      if (
+        label === 'endereco' ||
+        label === 'endereco de entrega' ||
+        label === 'entregar em' ||
+        label === 'local de entrega'
+      ) {
         section = 'other';
-        if (
+        const normalizedAddr = value
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '');
+        if (/^(?:retirada|na loja)\b/i.test(normalizedAddr)) {
+          deliveryKind = 'retirada';
+        } else if (
           value &&
-          !/^(?:retirada|na loja|nao se aplica|-)$/i.test(
-            value.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-          )
+          !/^(?:nao se aplica|-)$/i.test(normalizedAddr)
         ) {
-          addressLine = value;
+          deliveryKind = 'delivery';
+          // Só emite `Endereço:` estruturado quando houver número de imóvel;
+          // caso contrário mantém `deliveryKind = 'delivery'` para o bot pedir o número.
+          if (/\b\d+[a-z]?\b/i.test(value)) {
+            addressLine = value;
+          }
         }
         continue;
       }
@@ -161,6 +189,8 @@ export function normalizeSiteOrderText(text: string): string {
 function cleanSiteItemLine(line: string): string {
   return line
     .replace(/^[•*-]\s+/, '')
+    // Remove SKU entre colchetes adicionado pelo site (ex.: `[combo_quatro_cheesecake]`)
+    .replace(/\s*\[[A-Za-z0-9_\s.-]+\]/g, '')
     // Remove preços unitários/subtotais vindos do navegador (nunca confiáveis)
     .replace(/\(\s*R\$\s*[\d.,]+\s*\)/gi, '')
     .replace(/\s*(?:[-–—:]\s*|\s+)R\$\s*[\d.,]+\s*$/gi, '')

@@ -8,6 +8,7 @@ import {
   extractDeliveryKindFromText,
   isCompleteDeliveryAddress,
   isAddressConfirmation,
+  isOrderOpeningWithoutItems,
   parseCatalogOrder,
   type ParsedOrderItem,
   type ProductCatalogEntry,
@@ -15,6 +16,7 @@ import {
 
 import { STORE_FAQ } from './store-faq-config';
 import { classifyFaq } from './store-faq';
+import { DELIVERY_PAYMENT_CONFIRMATION_BLOCK } from './delivery-templates';
 
 export interface OrderDraft {
   id: string;
@@ -25,6 +27,7 @@ export interface OrderDraft {
     | 'collecting'
     | 'awaiting_address'
     | 'awaiting_confirmation'
+    | 'awaiting_restaurant'
     | 'needs_human'
     | 'payment_created';
   deliveryKind?: 'delivery' | 'retirada';
@@ -48,6 +51,84 @@ const normalized = (text: string) =>
     .trim();
 export const orderLineKey = (item: ParsedOrderItem) =>
   `${item.id}:${normalized(item.notes || '')}`;
+
+export function comboRequiredFlavorsPerUnit(
+  item: Pick<ParsedOrderItem, 'id' | 'title'>
+): number {
+  const titleNorm = normalized(item.title);
+  if (
+    item.id === 'combo_familia' ||
+    /\bcombo\s+familia\b|\b8\s+empanadas\b/.test(titleNorm)
+  ) {
+    return 8;
+  }
+  if (
+    item.id === 'combo_quatro' ||
+    item.id === 'combo_coca' ||
+    item.id === 'combo_quatro_ovomaltine' ||
+    item.id === 'combo_quatro_cheesecake' ||
+    /\bcombo\s+(?:4|quatro|coca)\b/.test(titleNorm)
+  ) {
+    return 4;
+  }
+  return 0;
+}
+
+export function chosenComboFlavorsCount(notes?: string): number {
+  if (!notes) return 0;
+  let count = 0;
+  for (const line of notes.split(/\r?\n/)) {
+    if (!/^sabores do combo:/i.test(line.trim())) continue;
+    for (const match of line.matchAll(/(\d+)x\s+/gi)) {
+      count += Number(match[1]) || 0;
+    }
+  }
+  return count;
+}
+
+export function missingComboFlavorsCount(
+  draft: Pick<OrderDraft, 'items'>
+): number {
+  return draft.items.reduce((sum, item) => {
+    const required = comboRequiredFlavorsPerUnit(item) * item.quantity;
+    if (required <= 0) return sum;
+    return sum + Math.max(0, required - chosenComboFlavorsCount(item.notes));
+  }, 0);
+}
+
+function isIndividualEmpanadaItem(
+  item: Pick<ParsedOrderItem, 'id' | 'title'>
+): boolean {
+  return (
+    comboRequiredFlavorsPerUnit(item) === 0 &&
+    /^empanada\b/i.test(normalized(item.title))
+  );
+}
+
+function appendComboFlavorSelections(
+  comboItem: ParsedOrderItem,
+  flavorItems: ParsedOrderItem[]
+): void {
+  if (!flavorItems.length) return;
+  const formattedParts = flavorItems.map((f) => `${f.quantity}x ${f.title}`);
+  const lines = (comboItem.notes ?? '').split(/\r?\n/).filter(Boolean);
+  const existingIdx = lines.findIndex((l) =>
+    /^sabores do combo:/i.test(l.trim())
+  );
+  if (existingIdx >= 0) {
+    lines[existingIdx] = `${lines[existingIdx]}, ${formattedParts.join(', ')}`;
+  } else {
+    lines.unshift(`Sabores do combo: ${formattedParts.join(', ')}`);
+  }
+  for (const f of flavorItems) {
+    if (f.notes) {
+      for (const noteLine of f.notes.split(/\r?\n/).filter(Boolean)) {
+        if (!lines.includes(noteLine)) lines.push(noteLine);
+      }
+    }
+  }
+  comboItem.notes = lines.join('\n');
+}
 
 function sharedOrderNotes(items: ParsedOrderItem[]): string[] {
   // No extra persisted scope field: display safe notes shared by every item
@@ -94,6 +175,14 @@ function formatAvailableCatalogPreview(
   return `${shown.join('\n')}${suffix}`;
 }
 
+function formatAvailableEmpanadaFlavors(
+  catalog: ProductCatalogEntry[]
+): string {
+  const empanadas = catalog.filter((p) => /^empanada\b/i.test(p.nome));
+  const list = empanadas.length > 0 ? empanadas : catalog.slice(0, 12);
+  return list.map((p) => `• ${p.nome}`).join('\n');
+}
+
 function unavailableReply(
   unavailableNames: string[],
   draft: OrderDraft,
@@ -108,21 +197,36 @@ function unavailableReply(
   }
   const itemsText = orderSummary(draft);
   const total = `Total atual: R$ ${draft.total.toFixed(2).replace('.', ',')}`;
+  const missingCombo = missingComboFlavorsCount(draft);
   const nextStep =
-    draft.stage === 'awaiting_confirmation'
-      ? 'Se quiser fechar assim, responda CONFIRMO O PEDIDO — ou me diga qual item deseja adicionar.'
-      : draft.deliveryKind === 'delivery' || Boolean(draft.deliveryAddress)
-        ? 'Se quiser adicionar outro sabor, é só mandar — ou envie o endereço completo (Rua, Número e Bairro).'
-        : 'Quer escolher outro sabor para completar, ou fechar com *ENTREGA* (frete *GRÁTIS*) ou *RETIRADA*?';
+    missingCombo > 0
+      ? `Faltam *${missingCombo} ${missingCombo === 1 ? 'sabor' : 'sabores'}* para completar seu combo — quais outros sabores você gostaria?`
+      : draft.stage === 'awaiting_confirmation'
+        ? 'Se quiser fechar assim, responda CONFIRMO O PEDIDO — ou me diga qual item deseja adicionar.'
+        : draft.deliveryKind === 'delivery' || Boolean(draft.deliveryAddress)
+          ? 'Se quiser adicionar outro sabor, é só mandar — ou envie o endereço completo (Rua, Número e Bairro).'
+          : 'Quer escolher outro sabor para completar, ou fechar com *ENTREGA* (frete *GRÁTIS*) ou *RETIRADA*?';
   return `${header}\n\nSeu pedido até agora:\n${itemsText}\n${total}${catalogBlock}\n\n${nextStep}`;
 }
 
-function summaryReply(draft: OrderDraft, previous: OrderDraft): string {
+function summaryReply(
+  draft: OrderDraft,
+  previous: OrderDraft,
+  catalog: ProductCatalogEntry[] = []
+): string {
   const itemsText = orderSummary(draft);
   const summary = `La Empanadas — Resumo do pedido\n${itemsText}`;
   if (draft.stage === 'needs_human')
     return `${summary}\n${draft.unresolved.length ? `Não confirmado: ${draft.unresolved.join('; ')}\n` : ''}As observações/itens precisam de esclarecimento ou aprovação da cozinha. Um atendente deve revisar. Nenhuma cobrança foi gerada.`;
   const total = `Total: R$ ${draft.total.toFixed(2).replace('.', ',')}`;
+  const missingCombo = missingComboFlavorsCount(draft);
+  if (draft.stage === 'collecting' && missingCombo > 0) {
+    const flavorsList = formatAvailableEmpanadaFlavors(catalog);
+    const flavorsBlock = flavorsList
+      ? `\n\nSabores disponíveis agora:\n${flavorsList}`
+      : '';
+    return `Ótima escolha! 🥟 Seu pedido até agora:\n${itemsText}\n${total}\n\nQuais ${missingCombo === 1 ? 'o *1 sabor* de empanada que você gostaria' : `os *${missingCombo} sabores* de empanada você gostaria`} no seu combo?${flavorsBlock}`;
+  }
   if (draft.stage === 'awaiting_address') {
     const quantity = draft.items.reduce((sum, item) => sum + item.quantity, 0);
     const noun = draft.items.every((item) => /^empanada\b/i.test(item.title))
@@ -143,9 +247,9 @@ function summaryReply(draft: OrderDraft, previous: OrderDraft): string {
   )
     return 'Seu pedido continua salvo. Responda CONFIRMO O PEDIDO para gerar o pagamento, ou envie uma correção.';
   if (draft.deliveryKind === 'retirada') {
-    return `${summary}\n🛍️ *Retirada na loja* (Av. Industrial, 750)\n${total}\nPagamento online via Mercado Pago. Confira todas as linhas e observações. Responda CONFIRMO O PEDIDO para gerar o pagamento, ou envie uma correção.`;
+    return `${summary}\n🛍️ *Retirada na loja* (Av. Industrial, 750)\n${total}\nPagamento online seguro via Mercado Pago ou Pix (ou na retirada). Confira todas as linhas e observações. Responda CONFIRMO O PEDIDO para confirmar os sabores com a cozinha e gerar o pagamento, ou envie uma correção.`;
   }
-  return `${summary}\n🚚 Entrega: *GRÁTIS*\n${total}\nEndereço: ${draft.deliveryAddress}\nConfira todas as linhas e observações. Responda CONFIRMO O PEDIDO para gerar o pagamento, ou envie uma correção.`;
+  return `${summary}\n🚚 Entrega: *GRÁTIS*\n${total}\nEndereço: ${draft.deliveryAddress}\n\n${DELIVERY_PAYMENT_CONFIRMATION_BLOCK}\n\nConfira todas as linhas e observações. Responda CONFIRMO O PEDIDO para confirmar os sabores com a cozinha e gerar o pagamento, ou envie uma correção.`;
 }
 
 /** Pure transition: no gateway, messages or inferred state from bot prose. */
@@ -167,6 +271,47 @@ export function advanceOrderDraft(
       reply:
         'Este pedido já foi encaminhado para pagamento. Para alterar ou iniciar outro pedido, fale com um atendente; não geramos outra cobrança automaticamente.',
     };
+  if (previous.stage === 'awaiting_restaurant') {
+    if (
+      /^(?:ok|okay|sim|certo|beleza|obrigado|obrigada|valeu|entendi|perfeito|combinado|aguardo|tudo bem)$/.test(
+        input.replace(/[.!?]+$/, '').trim()
+      ) ||
+      confirms
+    ) {
+      return {
+        draft: previous,
+        checkout: false,
+        reply:
+          'Perfeito! Nossa equipe já está confirmando se todos os sabores escolhidos estão disponíveis na cozinha e já te envia o pagamento seguro por aqui.',
+      };
+    }
+    const faqWhileWaiting = classifyFaq(text);
+    if (faqWhileWaiting === 'como_pagar' && STORE_FAQ.como_pagar) {
+      return {
+        draft: previous,
+        checkout: false,
+        reply: STORE_FAQ.como_pagar,
+      };
+    }
+    if (faqWhileWaiting === 'taxa_entrega' && STORE_FAQ.taxa_entrega) {
+      return {
+        draft: previous,
+        checkout: false,
+        reply: STORE_FAQ.taxa_entrega,
+      };
+    }
+    const reviewDraft: OrderDraft = structuredClone(previous);
+    reviewDraft.stage = 'needs_human';
+    reviewDraft.unresolved = Array.from(
+      new Set([...reviewDraft.unresolved, text.trim()])
+    );
+    reviewDraft.version += 1;
+    return {
+      draft: reviewDraft,
+      checkout: false,
+      reply: summaryReply(reviewDraft, previous),
+    };
+  }
   if (/^(?:oi|ola|alo|bom dia|boa tarde|boa noite)[\s.!?]*$/.test(input))
     return {
       draft: previous,
@@ -174,6 +319,44 @@ export function advanceOrderDraft(
       reply:
         'Olá! Como posso ajudar com seu pedido? Seu carrinho continua salvo.',
     };
+  if (isOrderOpeningWithoutItems(text)) {
+    const isComboQuestion = /\bcombos?\b/.test(input);
+    const combosPreview = isComboQuestion
+      ? catalog
+          .filter((p) => comboRequiredFlavorsPerUnit({ id: p.id, title: p.nome }) > 0)
+          .map((p) => `• *${p.nome}* — R$ ${p.preco.toFixed(2).replace('.', ',')}`)
+          .join('\n')
+      : '';
+    return {
+      draft: previous,
+      checkout: false,
+      reply: previous.items.length
+        ? 'Olá! Seu carrinho continua salvo por aqui. Quais sabores ou itens gostaria de adicionar?'
+        : isComboQuestion && combosPreview
+          ? `Temos sim! 🥟 Nossos combos disponíveis agora:\n${combosPreview}\n\nQual combo você gostaria de pedir?`
+          : 'Olá! Estamos atendendo sim! 😊 Me envie os sabores e quantidades que deseja pedir (ou acesse https://www.laempanadas.com.br/) que já monto o resumo e calculo o valor para você!',
+    };
+  }
+  if (
+    /^(?:incorreto|esta incorreto|ta incorreto|errado|esta errado|ta errado|nao e isso|apaga tudo|recomecar|comecar de novo)[.!?]*$/.test(
+      input
+    )
+  ) {
+    const resetDraft: OrderDraft = {
+      id: previous.id,
+      version: previous.version + 1,
+      items: [],
+      unresolved: [],
+      stage: 'collecting',
+      total: 0,
+    };
+    return {
+      draft: resetDraft,
+      checkout: false,
+      reply:
+        'Sem problema! Zerei o rascunho anterior para corrigirmos. Pode me enviar novamente os sabores e quantidades do seu pedido?',
+    };
+  }
   const draft: OrderDraft = structuredClone(previous);
   // Stale catalog-unavailability markers are re-evaluated freshly below so
   // removing/replacing an unavailable flavor can cleanly unblock the cart.
@@ -189,6 +372,8 @@ export function advanceOrderDraft(
       (!parsedUnavailable.unresolved || parsedUnavailable.unresolved.length === 0)
     );
   };
+  const previousWasEmptyStaleHandoff =
+    previous.stage === 'needs_human' && previous.items.length === 0;
   const previousUnresolvedAllUnavailable =
     previous.stage === 'needs_human' &&
     previous.unresolved.length > 0 &&
@@ -228,14 +413,44 @@ export function advanceOrderDraft(
   }
   const editLine =
     /^(?:altere|corrija|mude) (?:a )?linha (\d+) para (.+)$/i.exec(text.trim());
-  const parsed = parseCatalogOrder(
+  const unavailablePrefix = '__unavailable__:';
+  const combinedCatalog: ProductCatalogEntry[] = unavailableCatalog.length
+    ? [
+        ...catalog,
+        ...unavailableCatalog
+          .filter((u) => !catalog.some((c) => c.id === u.id))
+          .map((u) => ({ ...u, id: `${unavailablePrefix}${u.id}` })),
+      ]
+    : catalog;
+  const rawParsed = parseCatalogOrder(
     removeLine || removeFlavorIndex >= 0
       ? ''
       : editLine
         ? editLine[2]
         : text,
-    catalog
+    combinedCatalog
   );
+  const directUnavailableItems = rawParsed.items.filter((item) =>
+    item.id.startsWith(unavailablePrefix)
+  );
+  const availableParsedItems = rawParsed.items.filter(
+    (item) => !item.id.startsWith(unavailablePrefix)
+  );
+  const availableTotal =
+    availableParsedItems.reduce(
+      (sum, item) => sum + Math.round(item.totalPrice * 100),
+      0
+    ) / 100;
+  const parsed =
+    directUnavailableItems.length > 0
+      ? {
+          ...rawParsed,
+          hasItems: availableParsedItems.length > 0,
+          items: availableParsedItems,
+          total: availableTotal,
+          totalFormatted: `R$ ${availableTotal.toFixed(2).replace('.', ',')}`,
+        }
+      : rawParsed;
   // Match complete conversational replies only; kitchen notes and item changes
   // must still be preserved for review, never discarded as small talk.
   let conversationalReply: string | undefined;
@@ -339,7 +554,9 @@ export function advanceOrderDraft(
     !naturalChange &&
     !conversationalReply &&
     /\b(?:nao|troque|substitua|remova|retire|tire|cancele)\b/.test(input);
-  const turnUnavailableNames: string[] = [];
+  const turnUnavailableNames: string[] = directUnavailableItems.map(
+    (item) => item.title
+  );
   if (removeFlavorIndex >= 0) {
     const [removed] = draft.items.splice(removeFlavorIndex, 1);
     if (removed && previousUnresolvedAllUnavailable) {
@@ -370,10 +587,126 @@ export function advanceOrderDraft(
     draft.version += 1;
   } else if (ambiguousChange)
     draft.unresolved.push(`Esclarecer alteração: ${text.trim()}`);
-  else if (parsed.hasItems || parsed.unresolved?.length) {
+  else if (
+    parsed.hasItems ||
+    parsed.unresolved?.length ||
+    directUnavailableItems.length > 0
+  ) {
     // Only explicitly requested corrections may change a previous-turn quantity.
-    if (!hadItems) draft.items = parsed.items;
-    else if (editLine) {
+    if (previousWasEmptyStaleHandoff && parsed.hasItems) {
+      draft.unresolved = [];
+    }
+    const previousMissingCombo = missingComboFlavorsCount(previous);
+    const unavailableEmpanadaQty = directUnavailableItems
+      .filter(isIndividualEmpanadaItem)
+      .reduce((s, item) => s + item.quantity, 0);
+    const availableEmpanadaQty = parsed.items
+      .filter(isIndividualEmpanadaItem)
+      .reduce((s, item) => s + item.quantity, 0);
+
+    // Case A: Previous draft has a combo waiting for flavor selection, and the
+    // customer just sent individual empanada flavors for it.
+    if (
+      previousMissingCombo > 0 &&
+      !editLine &&
+      !isCorrection &&
+      (parsed.items.length > 0 || directUnavailableItems.length > 0) &&
+      parsed.items.every(isIndividualEmpanadaItem) &&
+      directUnavailableItems.every(isIndividualEmpanadaItem) &&
+      availableEmpanadaQty + unavailableEmpanadaQty <= previousMissingCombo
+    ) {
+      let remainingPool = [...parsed.items];
+      for (const line of draft.items) {
+        if (!remainingPool.length) break;
+        const needed =
+          comboRequiredFlavorsPerUnit(line) * line.quantity -
+          chosenComboFlavorsCount(line.notes);
+        if (needed <= 0) continue;
+        const absorbed: ParsedOrderItem[] = [];
+        let filled = 0;
+        const nextPool: ParsedOrderItem[] = [];
+        for (const candidate of remainingPool) {
+          if (filled < needed) {
+            const take = Math.min(needed - filled, candidate.quantity);
+            absorbed.push({ ...candidate, quantity: take });
+            filled += take;
+            if (candidate.quantity > take) {
+              nextPool.push({
+                ...candidate,
+                quantity: candidate.quantity - take,
+              });
+            }
+          } else {
+            nextPool.push(candidate);
+          }
+        }
+        appendComboFlavorSelections(line, absorbed);
+        remainingPool = nextPool;
+      }
+    } else if (!hadItems) {
+      // Case B: Single-turn combo + flavors in the same message (e.g. "1 combo de 4 empanadas: 2 calabresa e 2 palmito")
+      const combosInTurn = parsed.items.filter(
+        (item) => comboRequiredFlavorsPerUnit(item) > 0
+      );
+      const empanadasInTurn = parsed.items.filter(isIndividualEmpanadaItem);
+      const otherItemsInTurn = parsed.items.filter(
+        (item) =>
+          comboRequiredFlavorsPerUnit(item) === 0 &&
+          !isIndividualEmpanadaItem(item)
+      );
+      const neededInTurn = combosInTurn.reduce(
+        (s, item) =>
+          s +
+          Math.max(
+            0,
+            comboRequiredFlavorsPerUnit(item) * item.quantity -
+              chosenComboFlavorsCount(item.notes)
+          ),
+        0
+      );
+      const empanadaQtyInTurn = empanadasInTurn.reduce(
+        (s, item) => s + item.quantity,
+        0
+      );
+      if (
+        combosInTurn.length > 0 &&
+        empanadasInTurn.length > 0 &&
+        neededInTurn > 0 &&
+        empanadaQtyInTurn === neededInTurn
+      ) {
+        let pool = [...empanadasInTurn];
+        const clonedCombos = combosInTurn.map((c) => ({ ...c }));
+        for (const combo of clonedCombos) {
+          const needed =
+            comboRequiredFlavorsPerUnit(combo) * combo.quantity -
+            chosenComboFlavorsCount(combo.notes);
+          if (needed <= 0) continue;
+          const absorbed: ParsedOrderItem[] = [];
+          let filled = 0;
+          const nextPool: ParsedOrderItem[] = [];
+          for (const candidate of pool) {
+            if (filled < needed) {
+              const take = Math.min(needed - filled, candidate.quantity);
+              absorbed.push({ ...candidate, quantity: take });
+              filled += take;
+              if (candidate.quantity > take) {
+                nextPool.push({
+                  ...candidate,
+                  quantity: candidate.quantity - take,
+                });
+              }
+            } else {
+              nextPool.push(candidate);
+            }
+          }
+          appendComboFlavorSelections(combo, absorbed);
+          pool = nextPool;
+        }
+        draft.items = [...clonedCombos, ...otherItemsInTurn];
+      } else {
+        draft.items = parsed.items;
+      }
+    } else if (editLine) {
       const index = Number(editLine[1]) - 1;
       if (index < 0 || index >= draft.items.length || parsed.items.length !== 1)
         draft.unresolved.push(
@@ -519,7 +852,8 @@ export function advanceOrderDraft(
     !naturalChange &&
     !conversationalReply &&
     !parsed.hasItems &&
-    !parsed.unresolved?.length
+    !parsed.unresolved?.length &&
+    directUnavailableItems.length === 0
   ) {
     // A follow-up that was not consumed is not consent. Preserve it for review.
     draft.unresolved.push(text.trim());
@@ -559,16 +893,17 @@ export function advanceOrderDraft(
     !hasReviewNotes &&
     (previous.stage !== 'needs_human' || previousUnresolvedAllUnavailable);
   const unblockedPriorUnavailable =
-    previousUnresolvedAllUnavailable &&
+    (previousUnresolvedAllUnavailable || previousWasEmptyStaleHandoff) &&
     !hasReviewNotes &&
     draft.unresolved.length === 0;
+  const pendingComboFlavors = missingComboFlavorsCount(draft) > 0;
   draft.stage =
     draft.unresolved.length ||
     hasReviewNotes ||
     (previous.stage === 'needs_human' && !unblockedPriorUnavailable) ||
     (!draft.items.length && !onlyUnavailableFailure)
       ? 'needs_human'
-      : !draft.items.length
+      : !draft.items.length || pendingComboFlavors
         ? 'collecting'
         : isReadyForConfirmation
           ? 'awaiting_confirmation'
@@ -587,12 +922,14 @@ export function advanceOrderDraft(
           draft.stage !== 'needs_human' &&
           previous.version === draft.version
         ? `${conversationalReply} ${
-            draft.stage === 'awaiting_address'
-              ? draft.deliveryKind === 'delivery' || Boolean(draft.deliveryAddress)
-                ? 'Por favor, envie o endereço completo (Rua, Número e Bairro).'
-                : 'Responda ENTREGA (frete GRÁTIS) ou RETIRADA (Av. Industrial, 750), ou envie o endereço completo (Rua, Número e Bairro).'
-              : 'Para gerar o pagamento, responda CONFIRMO O PEDIDO, ou envie uma correção.'
+            draft.stage === 'collecting' && pendingComboFlavors
+              ? `Quais sabores de empanada você gostaria para completar seu combo?`
+              : draft.stage === 'awaiting_address'
+                ? draft.deliveryKind === 'delivery' || Boolean(draft.deliveryAddress)
+                  ? 'Por favor, envie o endereço completo (Rua, Número e Bairro).'
+                  : 'Responda ENTREGA (frete GRÁTIS) ou RETIRADA (Av. Industrial, 750), ou envie o endereço completo (Rua, Número e Bairro).'
+                : 'Para gerar o pagamento, responda CONFIRMO O PEDIDO, ou envie uma correção.'
           }`
-        : summaryReply(draft, previous);
+        : summaryReply(draft, previous, catalog);
   return { draft, checkout, reply };
 }

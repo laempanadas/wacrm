@@ -81,8 +81,11 @@ export const CATALOG_PRODUCTS: ProductCatalogEntry[] = [
     nome: 'Combo 4 Empanadas + Tortinha de Ovomaltine',
     preco: 69.0,
     aliases: [
+      'combo de 4 empanadas + tortinha de ovomaltine',
+      'combo de 4 empanadas e tortinha de ovomaltine',
       'combo 4 empanadas + tortinha de ovomaltine',
       'combo 4 empanadas e tortinha de ovomaltine',
+      'combo de 4 ovomaltine',
       'combo 4 ovomaltine',
       'combo ovomaltine',
       'combo tortinha',
@@ -93,8 +96,11 @@ export const CATALOG_PRODUCTS: ProductCatalogEntry[] = [
     nome: 'Combo 4 Empanadas + Cheesecake de Frutas Vermelhas',
     preco: 69.0,
     aliases: [
+      'combo de 4 empanadas + cheesecake de frutas vermelhas',
+      'combo de 4 empanadas e cheesecake',
       'combo 4 empanadas + cheesecake de frutas vermelhas',
       'combo 4 empanadas e cheesecake',
+      'combo de 4 cheesecake',
       'combo 4 cheesecake',
       'combo cheesecake',
     ],
@@ -105,10 +111,15 @@ export const CATALOG_PRODUCTS: ProductCatalogEntry[] = [
     preco: 102.0,
     aliases: [
       'combo familia (8 empanadas assadas)',
+      'combo familia de 8 empanadas',
       'combo familia 8 empanadas',
       'combo familia',
+      'combo de 8 empanadas',
+      'combo de oito empanadas',
+      'combo com 8 empanadas',
       'combo 8 empanadas',
       'combo oito empanadas',
+      'combo de 8',
       'combo 8',
     ],
   },
@@ -116,15 +127,29 @@ export const CATALOG_PRODUCTS: ProductCatalogEntry[] = [
     id: 'combo_coca',
     nome: 'Combo Coca-Cola',
     preco: 62.9,
-    aliases: ['combo coca-cola', 'combo coca cola', 'combo coca'],
+    aliases: [
+      'combo de 4 empanadas com coca',
+      'combo 4 empanadas com coca',
+      'combo com coca-cola',
+      'combo com coca',
+      'combo coca-cola',
+      'combo coca cola',
+      'combo coca',
+    ],
   },
   {
     id: 'combo_quatro',
     nome: 'Combo 4 Empanadas',
     preco: 52.9,
     aliases: [
+      'combo de 4 empanadas',
+      'combo de quatro empanadas',
+      'combo com 4 empanadas',
+      'combo com quatro empanadas',
       'combo 4 empanadas',
       'combo quatro empanadas',
+      'combo de 4',
+      'combo de quatro',
       'combo 4',
       'combo quatro',
     ],
@@ -281,7 +306,9 @@ export const CATALOG_PRODUCTS: ProductCatalogEntry[] = [
     nome: 'Empanada de Queijo, Tomate, Manjericão e Orégano',
     preco: 14.0,
     aliases: [
+      'queijo, tomate, manjericao e oregano',
       'queijo tomate manjericao e oregano',
+      'queijo, tomate e manjericao',
       'queijo tomate manjericao',
       'queijo tomate e manjericao',
       'queijo com tomate e manjericao',
@@ -314,6 +341,8 @@ export const CATALOG_PRODUCTS: ProductCatalogEntry[] = [
     preco: 14.0,
     aliases: [
       'frango com espinafre e cheddar',
+      'frango, espinafre e cheddar',
+      'frango e espinafre com cheddar',
       'frango espinafre cheddar',
       'frango com cheddar',
       'frango cheddar',
@@ -327,11 +356,17 @@ export const CATALOG_PRODUCTS: ProductCatalogEntry[] = [
     preco: 14.0,
     aliases: [
       'espinafre com ricota e tomate seco',
+      'espinafre, ricota e tomate seco',
       'espinafre ricota tomate seco',
+      'ricota, espinafre e tomate seco',
+      'ricota espinafre e tomate seco',
+      'ricota com espinafre e tomate seco',
+      'ricota e espinafre com tomate seco',
       'espinafre com ricota',
       'espinafre e ricota',
       'espinafre ricota',
       'ricota com espinafre',
+      'ricota e espinafre',
       'ricota e tomate seco',
       'ricota',
       'espinafre',
@@ -355,6 +390,9 @@ export const CATALOG_PRODUCTS: ProductCatalogEntry[] = [
     aliases: [
       'bacon cheeseburger',
       'bacon cheeseburguer',
+      'bacon x burger',
+      'bacon x burguer',
+      'bacon x-burger',
       'cheeseburger',
       'cheeseburguer',
       'bacon burger',
@@ -370,7 +408,9 @@ export const CATALOG_PRODUCTS: ProductCatalogEntry[] = [
       'calabresa e cream cheese',
       'calabresa cream cheese',
       'calabresa creamcheese',
+      'calabreza com cream cheese',
       'calabresa',
+      'calabreza',
     ],
   },
   {
@@ -383,7 +423,14 @@ export const CATALOG_PRODUCTS: ProductCatalogEntry[] = [
     id: 'emp_Atum',
     nome: 'Empanada de Atum com Queijo',
     preco: 14.0,
-    aliases: ['atum com queijo', 'atum e queijo', 'atum queijo', 'atum'],
+    aliases: [
+      'atum com queijo',
+      'atum e queijo',
+      'atum queijo',
+      'atun com queijo',
+      'atum',
+      'atun',
+    ],
   },
   {
     id: 'empchocolate',
@@ -437,6 +484,7 @@ export function aliasesForCatalogName(name: string): string[] {
 // Palavras-chave que indicam intenção de pedir
 const ORDER_VERB_PATTERNS = [
   'quero',
+  'queria',
   'vou querer',
   'gostaria',
   'manda',
@@ -455,6 +503,35 @@ const ORDER_VERB_PATTERNS = [
   'traz',
   'trazer',
 ];
+
+/**
+ * Detecta mensagens de abertura/consulta inicial de atendimento ("Olá, quero fazer um pedido,
+ * vocês estão abertos?", "Posso fazer um pedido por aqui?", "Vocês têm combo?") que ainda NÃO
+ * contêm sabores nem itens específicos do cardápio.
+ */
+export function isOrderOpeningWithoutItems(text: string): boolean {
+  if (!text || !text.trim()) return false;
+  if (/LA\s+EMPANADAS\s*[-–—]\s*NOVO\s+PEDIDO/i.test(text)) return false;
+  const norm = normalize(text).replace(/\s+/g, ' ').trim();
+  if (!norm) return false;
+
+  // Se houver dígito numérico (ex: "2 carne", "combo 4"), não é saudação vazia
+  if (/\d/.test(norm)) return false;
+
+  const openingOrderQuestion =
+    /^(?:(?:oi|ola|alo|opa|muito\s+boa\s+noite|boa\s+noite|boa\s+tarde|bom\s+dia|tudo\s+bem)[,!.\s?]*)*(?:(?:quero|gostaria(?:\s+de)?|vou\s+querer|queria|posso|da\s+pra|consigo|como\s+faco\s+(?:para|pra))\s+(?:fazer\s+(?:um\s+)?pedido|pedir(?:\s+empanadas?)?)(?:\s+(?:por\s+aqui|aqui|pelo\s+whatsapp|no\s+whatsapp))?(?:\s+(?:na|no|da|em|pelo)\s+la\s+empanadas(?:\s+argentinas)?)?)(?:[,;.\s?!]+(?:voces\s+)?(?:estao\s+(?:abertos?|atendendo|funcionando)|ta\s+aberto|esta\s+aberto)(?:\s+agora|\s+hoje)?)?[.!?]*$/;
+  if (openingOrderQuestion.test(norm)) return true;
+
+  const reverseOpeningQuestion =
+    /^(?:(?:oi|ola|alo|opa|boa\s+noite|boa\s+tarde|bom\s+dia)[,!.\s?]*)*(?:voces\s+)?(?:estao\s+(?:abertos?|atendendo|funcionando)|ta\s+aberto|esta\s+aberto)(?:\s+agora|\s+hoje)?(?:[,;.\s?!]+(?:quero|gostaria(?:\s+de)?|queria|posso)\s+(?:fazer\s+(?:um\s+)?pedido|pedir)(?:\s+por\s+aqui)?)?[.!?]*$/;
+  if (reverseOpeningQuestion.test(norm)) return true;
+
+  const genericComboQuestion =
+    /^(?:(?:oi|ola|boa\s+noite|boa\s+tarde|bom\s+dia)[,!.\s?]*)*(?:voces\s+)?(?:tem|trabalham\s+com|quais(?:\s+sao)?\s+os)\s+combos?[.!?]*$/;
+  if (genericComboQuestion.test(norm)) return true;
+
+  return false;
+}
 
 /**
  * 1. Pré-checagem: detecta se a mensagem possui indicativos de pedido.
@@ -479,14 +556,21 @@ export function hasOrderIntent(text: string): boolean {
 
   if (isPureFaq) return false;
 
+  // Saudações genéricas de abertura ("Olá, quero fazer um pedido na La Empanadas, vocês estão abertos agora?", "Posso fazer um pedido por aqui?") sem sabor nem quantidade
+  if (isOrderOpeningWithoutItems(cleanedText)) return false;
+
   // Se o parser determinístico já consegue extrair itens válidos do cardápio, tem intenção de pedido garantida!
   const parsed = parseTextOrder(cleanedText);
   if (parsed.hasItems || parsed.unresolved?.length) {
     return true;
   }
 
-  // Verifica se há verbos de pedido combinados com termos de cardápio
-  const hasVerb = ORDER_VERB_PATTERNS.some((v) => normalized.includes(v));
+  // Verifica se há verbos de pedido combinados com termos de cardápio (ignorando o nome da própria loja)
+  const withoutBrand = normalized.replace(
+    /\bla\s+empanadas(?:\s+argentinas)?\b/g,
+    ' '
+  );
+  const hasVerb = ORDER_VERB_PATTERNS.some((v) => withoutBrand.includes(v));
   const hasFoodTerm = [
     'empanada',
     'empanadas',
@@ -498,7 +582,7 @@ export function hasOrderIntent(text: string): boolean {
     'coca',
     'refrigerante',
     'combo',
-  ].some((t) => normalized.includes(t));
+  ].some((t) => withoutBrand.includes(t));
 
   if (hasVerb && hasFoodTerm) {
     return true;
@@ -728,7 +812,9 @@ export function parseCatalogOrder(
   // No-quantity fallback is restricted to explicit purchase verbs.
   if (
     matches.length === 0 &&
-    /\b(?:quero|manda|envia|me ve|vou querer)\b/.test(normalized) &&
+    /\b(?:quero|queria|gostaria(?:\s+de)?|manda|envia|me ve|vou querer)\b/.test(
+      normalized
+    ) &&
     !/\d/.test(normalized)
   ) {
     for (const { alias, product } of aliases) {
@@ -743,7 +829,7 @@ export function parseCatalogOrder(
   }
   matches.sort((a, b) => a.start - b.start);
   const NON_ITEM_NUMBER_NOUNS =
-    /^(?:minuto|minutos|segundo|segundos|momento|momentos|instante|instantes|pouco|vez|vezes|duvida|duvidas|pergunta|perguntas|coisa|coisas|informacao|informacoes|favor|atendente|humano|pessoa)\b/i;
+    /^(?:minuto|minutos|segundo|segundos|momento|momentos|instante|instantes|pouco|vez|vezes|duvida|duvidas|pergunta|perguntas|coisa|coisas|informacao|informacoes|favor|atendente|humano|pessoa|pedido|pedidos|entrega|entregas|cardapio|orcamento)\b/i;
   const quantityStarts = Array.from(
     normalized.matchAll(
       new RegExp(
@@ -773,7 +859,7 @@ export function parseCatalogOrder(
   if (firstSpan < orderText.length) {
     const prefix = orderText.slice(0, firstSpan).trim();
     const filler =
-      /^(?:[\s,;.!]+|(?:boa noite|bom dia|boa tarde|oi|ola|vou querer|quero(?: pedir)?|gostaria(?: de)?(?: pedir)?|por favor|manda|envia|me ve|na verdade|adicione|adicionar|acrescente|acrescentar|mais|e)\b\s*)/;
+      /^(?:[\s,;.!]+|(?:boa noite|bom dia|boa tarde|oi|ola|(?:vou querer|quero|queria|gostaria(?: de)?)(?:\s+pedir)?(?:\s+(?:o|a|os|as))?|por favor|manda|envia|me ve|na verdade|adicione|adicionar|acrescente|acrescentar|mais|e)\b\s*)/;
     let remaining = normalize(prefix);
     while (filler.test(remaining)) remaining = remaining.replace(filler, '');
     if (remaining) unresolved.push(prefix);
@@ -809,7 +895,7 @@ export function parseCatalogOrder(
         return true;
       })
       .join('\n')
-      .replace(/[,;\n\s]+$/g, '')
+      .replace(/[,;.\n\s!]+$/g, '')
       .replace(/\s+e\s*$/i, '')
       .trim();
     if (
@@ -847,7 +933,8 @@ export function parseCatalogOrder(
     !items.length &&
     !unresolved.length &&
     /^(?:quero|manda|envia|me ve|vou querer)\s+/.test(normalized) &&
-    !/\b(?:saber|ver|cardapio|menu|horario|preco|pix)\b/.test(normalized)
+    !/\b(?:saber|ver|cardapio|menu|horario|preco|pix)\b/.test(normalized) &&
+    !isOrderOpeningWithoutItems(orderText)
   )
     unresolved.push(orderText);
   return {
@@ -875,7 +962,7 @@ export function extractAddressFromText(text: string): string | null {
 
   // Prefixos comuns de endereço no Brasil
   const addressPrefixMatch = trimmed.match(
-    /\b(?:entregar\s+(?:na|no|em)\s+|endereco(?:\s+de\s+entrega)?(?:\s+e)?:\s*|manda\s+(?:na|no|em)\s+)?(\b(?:rua|r\.|r|av\.|av|avenida|alameda|al\.|al|travessa|tv\.|tv|rodovia|rod\.|rod|estrada|quadra|qd\.|condominio|bairro)\s+[^,\n]+(?:,\s*\d+)?(?:[^.\n]*))/i
+    /\b(?:entregar\s+(?:na|no|em)\s+|endereco(?:\s+de\s+entrega)?(?:\s+e)?:\s*|manda\s+(?:na|no|em)\s+)?(\b(?:rua|r\.|r|av\.|av|avenida|alameda|al\.|al|travessa|tv\.|tv|rodovia|rod\.|rod|estrada|quadra|qd\.|condominio|bairro)\s+[^,\n]+(?:,\s*\d+)?(?:(?:\.\s*(?=cep\b)|[^.\n])*))/i
   );
 
   if (addressPrefixMatch && addressPrefixMatch[1]) {
@@ -893,7 +980,7 @@ export function extractAddressFromText(text: string): string | null {
       // CEPs and complement numbers cannot stand in for the house number.
       return (
         /\s/.test(before.trim()) &&
-        !/\b(?:cep|apto|apartamento|bloco|casa|lote|quadra|andar|sala|km)\s*\.?\s*$/.test(
+        !/\b(?:cep|apto|apt|ap|apartamento|bloco|torre|casa|lote|quadra|andar|sala|km)\s*\.?\s*$/.test(
           before
         ) &&
         !/\d{8}/.test(match[0]) &&
@@ -910,7 +997,7 @@ export function extractAddressFromText(text: string): string | null {
       const tail = candidate.slice(numberEnd);
       const separators = Array.from(
         // A digit-to-digit hyphen is part of a CEP, not a clause boundary.
-        tail.matchAll(/[,;:/()]|(?<!\d)[-–—]|[-–—](?!\d)|\s+e\s+/gi)
+        tail.matchAll(/[,;:/()]|\.\s+(?=cep\b)|(?<!\d)[-–—]|[-–—](?!\d)|\s+e\s+/gi)
       );
       const unknownClause = separators.find((separator, index) => {
         if (!tail.slice(0, separator.index).trim()) return false;
@@ -938,14 +1025,14 @@ export function extractAddressFromText(text: string): string | null {
         // A numbered apartment may precede the locality. Only accept an
         // explicit locality marker here, never arbitrary text after a complement.
         if (
-          /^\s*(?:apto|apartamento)\s*\.?\s*\d+(?:\s*[a-z])?\s*$/i.test(
+          /^\s*(?:apto|apt|ap|apartamento)\s*\.?\s*\d+(?:\s*[a-z])?\s*$/i.test(
             tail.slice(0, separator.index)
           ) &&
           /^(?:centro|bairro\s+[a-z\s]+)$/i.test(normalize(clause))
         )
           return false;
         return !(
-          /^(?:(?:(?:apto|apartamento|bloco|casa|lote|quadra|andar|sala|km)\s*\.?\s*[a-z0-9]+|\d+\s*(?:andar|bloco|apartamento|apto|casa|lote|quadra|sala)|cep\s*\d{5}-?\d{3}|sem\s+(?:numero(?:\s+no\s+portao)?|saida)|com\s+(?:portaria|acesso|entrada))\s*)+$/.test(
+          /^(?:(?:(?:apto|apt|ap|apartamento|bloco|torre|casa|lote|quadra|andar|sala|km)\s*\.?\s*[a-z0-9]+|\d+\s*(?:andar|bloco|torre|apartamento|apto|apt|ap|casa|lote|quadra|sala)|cep\s*\d{5}-?\d{3}|sem\s+(?:numero(?:\s+no\s+portao)?|saida)|com\s+(?:portaria|acesso|entrada))\s*)+$/.test(
             normalize(clause)
           ) ||
           /^(?:AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)$/.test(
@@ -978,10 +1065,10 @@ export function extractAddressFromText(text: string): string | null {
         )
           return true;
         return (
-          !/(?:apto|apartamento|bloco|casa|lote|quadra|andar|sala|km|cep|bairro|vila|jardim|parque|condominio)\s*\.?\s*$/i.test(
+          !/(?:apto|apt|ap|apartamento|bloco|torre|casa|lote|quadra|andar|sala|km|cep|bairro|vila|jardim|parque|condominio)\s*\.?\s*$/i.test(
             before
           ) &&
-          !/^(?:andar|bloco|apartamento|apto|casa|lote|quadra|sala)\b/.test(
+          !/^(?:andar|bloco|torre|apartamento|apto|apt|ap|casa|lote|quadra|sala)\b/.test(
             remainder.slice(match.index! + match[0].length)
           )
         );

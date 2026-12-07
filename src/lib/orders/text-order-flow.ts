@@ -7,8 +7,14 @@ import { groundCatalogOrder } from '@/lib/flows/catalog-order';
 import { hasValidatedQuantifiedOrderIntent } from './order-intent';
 import {
   advanceOrderDraft,
+  orderSummary,
   type OrderDraft,
 } from './order-draft';
+import { isSiteOrderMessage } from './site-order-parser';
+import {
+  DELIVERY_PAYMENT_POLICY_SHORT,
+  buildSafePaymentMessageBody,
+} from './delivery-templates';
 import { createOrderWithMercadoPago } from './create-order-with-mercado-pago';
 import {
   getSavedCustomerAddress,
@@ -67,11 +73,18 @@ export interface TextOrderFlowContext {
    * conversational order-building route through AI tool-calling first.
    */
   deferToAiAttendant?: boolean;
+  /**
+   * When true, customer confirmation parks the order in `awaiting_restaurant`
+   * and notifies the restaurant to confirm flavor availability in 1 click
+   * before generating and sending the Mercado Pago / Pix payment.
+   */
+  requireRestaurantConfirmation?: boolean;
 }
 export interface TextOrderFlowResult {
   handled: boolean;
   outcome?:
     | 'order_created'
+    | 'awaiting_restaurant_confirmation'
     | 'address_requested'
     | 'confirmation_requested'
     | 'payment_resent'
@@ -167,32 +180,33 @@ const QUANTITY_CANDIDATE =
   /\d|\b(?:um|uma|dois|duas|tr[eê]s|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|d[uú]zia)\b/i;
 
 async function handoff(
-  ctx: TextOrderFlowContext,
+  context: TextOrderFlowContext,
   reason: HandoffReason = 'order_review',
   summary?: string,
-  onMetaAccepted?: () => void
+  onMetaAccepted?: () => void,
+  suppressWaitingSuffix = false
 ): Promise<void> {
   await handleConversationHandoff({
-    db: ctx.supabase,
-    accountId: ctx.accountId,
-    conversationId: ctx.conversationId,
-    contactId: ctx.contactRecord.id,
-    text: ctx.inboundText,
-    messageId: ctx.inboundMessageId,
+    db: context.supabase,
+    accountId: context.accountId,
+    conversationId: context.conversationId,
+    contactId: context.contactRecord.id,
+    text: context.inboundText,
+    messageId: context.inboundMessageId,
     reason,
     send: async (key, text) => {
       if (summary !== undefined) {
         const body =
-          reason === 'technical_error'
+          reason === 'technical_error' || suppressWaitingSuffix
             ? summary || text
             : summary
               ? `${summary}\n${text}`
               : text;
-        await sendAndRecord(ctx, key, body, undefined, onMetaAccepted);
+        await sendAndRecord(context, key, body, undefined, onMetaAccepted);
       }
     },
   });
-  await applyContactTag(ctx.supabase, ctx, ctx.contactRecord.id, TAG_HUMANO);
+  await applyContactTag(context.supabase, context, context.contactRecord.id, TAG_HUMANO);
 }
 
 /** Shared by text and native-catalog inbounds before automation or checkout. */
@@ -529,10 +543,14 @@ export async function processFreeTextOrderInbound(
           normalizedInbound
         );
       const mustHandleDeterministically =
+        isSiteOrderMessage(ctx.inboundText) ||
         existingState?.stage === 'payment_created' ||
+        existingState?.stage === 'awaiting_restaurant' ||
         (existingState?.stage === 'awaiting_confirmation' &&
           isExplicitConfirmation) ||
-        existingState?.stage === 'needs_human';
+        (existingState?.stage === 'needs_human' &&
+          Array.isArray(existingState.items) &&
+          existingState.items.length > 0);
       if (!mustHandleDeterministically) {
         return { handled: false };
       }
@@ -804,6 +822,37 @@ export async function processFreeTextOrderInbound(
           : undefined,
       nomeCliente: customerName,
     });
+    if (transition.checkout && ctx.requireRestaurantConfirmation) {
+      draft.stage = 'awaiting_restaurant';
+      await saveDraft(ctx, draft);
+      const itemsList = orderSummary(draft);
+      const modalLine =
+        resolvedDeliveryKind === 'retirada'
+          ? '🛍️ *Modalidade:* Retirada na loja (Av. Industrial, 750)'
+          : `🚚 *Entrega:* GRÁTIS\n📍 *Endereço:* ${draft.deliveryAddress}`;
+      const awaitingKitchenMsg =
+        `✅ *Pedido anotado!*\n` +
+        `${itemsList}\n` +
+        `${modalLine}\n` +
+        `💵 *Total: R$ ${draft.total.toFixed(2).replace('.', ',')}*\n\n` +
+        `⏳ *Só um instante!* Vamos confirmar na cozinha se todos os sabores escolhidos ainda estão disponíveis e já enviamos por aqui o *Botão Seguro do Mercado Pago* (Cartão ou Pix Copia e Cola) e nossa *Chave Pix*!\n\n` +
+        (resolvedDeliveryKind === 'retirada'
+          ? '🔒 _Você poderá pagar online com segurança pelo Mercado Pago/Pix ou na retirada._'
+          : DELIVERY_PAYMENT_POLICY_SHORT);
+      await sendAndRecord(
+        ctx,
+        `awaiting-kitchen:${ctx.inboundMessageId}`,
+        awaitingKitchenMsg,
+        undefined,
+        markOutboundAccepted
+      );
+      await handoff(ctx, 'order_review');
+      await completeTurn(ctx, draft);
+      return {
+        handled: true,
+        outcome: 'awaiting_restaurant_confirmation',
+      };
+    }
     if (transition.checkout) {
       checkoutAttemptedInTurn = true;
       const reference = `TEXT-${draft.id}-${draft.version}`;
@@ -841,7 +890,13 @@ export async function processFreeTextOrderInbound(
       await sendAndRecord(
         ctx,
         `payment:${reference}`,
-        `La Empanadas — Pedido ${result.orderId || result.dealId || draft.id}\nTotal: R$ ${draft.total.toFixed(2).replace('.', ',')}\nPague com segurança pelo Mercado Pago.\nPara obter o Pix Copia e Cola, escolha Pix no checkout.`,
+        buildSafePaymentMessageBody({
+          header: `🫔 *La Empanadas — Pedido ${result.orderId || result.dealId || draft.id}*`,
+          itemsSummary: orderSummary(draft),
+          totalFormatted: `R$ ${draft.total.toFixed(2).replace('.', ',')}`,
+          deliveryKind: resolvedDeliveryKind,
+          deliveryAddress: draft.deliveryAddress,
+        }),
         result.link_mercado_pago,
         markOutboundAccepted
       );

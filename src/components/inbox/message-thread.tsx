@@ -44,6 +44,7 @@ import {
   CHAT_MEDIA_BUCKET,
   type SendMediaPayload,
 } from './message-composer';
+import { OrderConfirmationBanner } from './order-confirmation-banner';
 import { deleteAccountMedia } from '@/lib/storage/upload-media';
 import { TemplatePicker } from './template-picker';
 import { buildReplyPreview } from './reply-quote';
@@ -1071,6 +1072,17 @@ export function MessageThread({
           </div>
         )}
       </div>
+
+      {/* Confirmação de sabores pela cozinha + envio em 1 clique do Link Seguro Mercado Pago / Pix */}
+      <OrderConfirmationBanner
+        conversationId={conversation.id}
+        messagesCount={messages.length}
+        sessionExpired={sessionInfo.expired}
+        onSentMessage={onNewMessage}
+        onSendOutOfStockNotice={(notice) => {
+          void handleSend(notice);
+        }}
+      />
 
       {/* Composer */}
       <MessageComposer

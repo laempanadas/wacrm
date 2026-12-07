@@ -14,6 +14,84 @@
  */
 
 /**
+ * Chave Pix oficial da loja para clientes que preferem pagar via Pix sem abrir link externo.
+ */
+export const STORE_PIX_KEY =
+  process.env.NEXT_PUBLIC_STORE_PIX_KEY?.trim() || '11 952906285';
+export const STORE_PIX_HOLDER =
+  process.env.NEXT_PUBLIC_STORE_PIX_HOLDER?.trim() ||
+  'Banco iFood — La Empanadas';
+
+/**
+ * Aviso curto e transparente sobre a política de pagamento no delivery.
+ */
+export const DELIVERY_PAYMENT_POLICY_SHORT =
+  '🔒 *Pagamento Delivery:* antecipado com 100% de segurança pelo *Mercado Pago* (Cartão ou Pix Copia e Cola) ou *Pix direto* — nosso entregador parceiro apenas realiza a entrega e não leva maquininha.';
+
+/**
+ * Bloco estruturado exibido APENAS no fechamento do pedido (após itens + endereço),
+ * nunca na saudação inicial.
+ */
+export const DELIVERY_PAYMENT_CONFIRMATION_BLOCK =
+  `💳 *Pagamento do Delivery (após confirmarmos os sabores na cozinha):*\n` +
+  `• *Link Seguro Mercado Pago* (Cartão de Crédito ou Pix Copia e Cola)\n` +
+  `• *Ou Chave Pix Direta:* *${STORE_PIX_KEY}* (${STORE_PIX_HOLDER})\n` +
+  `_Nosso entregador parceiro apenas realiza a entrega e não leva maquininha._`;
+
+/**
+ * Monta o texto acolhedor e seguro para cobrança de pedidos confirmados pela cozinha.
+ * Compatível com botão interativo CTA do WhatsApp (sem URL crua no corpo e <= 1024 caracteres).
+ */
+export function buildSafePaymentMessageBody(args: {
+  header?: string;
+  orderLabel?: string;
+  itemsSummary?: string;
+  totalFormatted: string;
+  deliveryKind?: 'delivery' | 'retirada';
+  deliveryAddress?: string;
+  observations?: string;
+}): string {
+  const lines: string[] = [
+    args.header ?? '✅ *Sabores confirmados pela cozinha!*',
+  ];
+  if (args.orderLabel) {
+    lines.push(args.orderLabel);
+  }
+  if (args.itemsSummary?.trim()) {
+    lines.push(args.itemsSummary.trim());
+  }
+  if (args.deliveryKind === 'retirada') {
+    lines.push('🛍️ *Modalidade:* Retirada na loja (Av. Industrial, 750)');
+  } else {
+    lines.push('🚚 *Entrega:* GRÁTIS');
+    if (args.deliveryAddress?.trim()) {
+      lines.push(`📍 *Endereço:* ${args.deliveryAddress.trim()}`);
+    }
+  }
+  if (
+    args.observations?.trim() &&
+    args.observations.trim().toLowerCase() !== 'nenhuma'
+  ) {
+    lines.push(`📝 *Obs.:* ${args.observations.trim()}`);
+  }
+  lines.push(`💵 *Total: ${args.totalFormatted}*`);
+  lines.push('');
+  lines.push(
+    '🔒 *Pague com segurança pelo Mercado Pago* no botão abaixo (*Cartão de Crédito* ou escolha *Pix* no checkout para o *Pix Copia e Cola*).'
+  );
+  lines.push('');
+  lines.push(
+    `💠 *Prefere Pix sem abrir link?* Chave Pix (Celular): *${STORE_PIX_KEY}* (${STORE_PIX_HOLDER}) — envie o comprovante aqui no chat.`
+  );
+  if (args.deliveryKind !== 'retirada') {
+    lines.push(
+      '⚠️ _Nosso entregador apenas realiza a entrega (não leva maquininha). Assim que o pagamento for confirmado, iniciamos o preparo!_'
+    );
+  }
+  return lines.join('\n');
+}
+
+/**
  * Template para saudação inicial com link de cardápio.
  * Usado no fast-path para atender pedidos de cardápio/menu.
  */
@@ -22,7 +100,7 @@ export const TEMPLATE_ATENDIMENTO_CARDAPIO = `🥟 *La Empanadas Argentinas*
 Estamos atendendo! Faça seu pedido direto pelo nosso cardápio:
 👉 https://www.laempanadas.com.br/
 
-Ou nos envie seu pedido por aqui que já agilizamos para você!`;
+Ou nos envie os sabores e quantidades por aqui que já montamos e calculamos seu pedido! 😊`;
 
 /**
  * Template para confirmação de pagamento e entrada do pedido na cozinha.
@@ -68,13 +146,12 @@ Você pode fazer seu pedido agora! 🥟`;
  * Template para respostas sobre formas de pagamento.
  * Usado no fast-path para economizar tokens.
  */
-export const TEMPLATE_FORMAS_PAGAMENTO = `💳 *Formas de Pagamento:*
+export const TEMPLATE_FORMAS_PAGAMENTO = `💳 *Formas de Pagamento Seguras (Delivery):*
 
-✅ *Pix* (aprovação imediata)
-✅ *Cartão de Crédito*
+🔒 *Link Oficial Mercado Pago* — pague com total segurança no *Cartão de Crédito* ou *Pix Copia e Cola*
+✅ *Pix Direto* (aprovação imediata — chave celular *${STORE_PIX_KEY}*, caso prefira não abrir link)
 
-Você receberá o link do Mercado Pago assim que confirmarmos seu pedido.
-Qualquer dúvida, me chama! 🥟`;
+⚠️ *Importante:* Nosso entregador parceiro apenas entrega o pedido e *não leva maquininha*. Assim que a cozinha confirmar a disponibilidade dos sabores escolhidos, enviamos o pagamento seguro para você! 🥟`;
 
 /**
  * Tipagem para templates de delivery.

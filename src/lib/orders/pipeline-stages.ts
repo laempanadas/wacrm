@@ -22,6 +22,7 @@ export const PIPELINE_STAGES = {
   READY: 'Pronto para Entrega',
   DELIVERED: 'Entregue',
   PAID: 'Pago', // Legacy — mantém compat com código existente
+  CANCELLED: 'Cancelado',
 } as const;
 
 export type PipelineStageKey = keyof typeof PIPELINE_STAGES;
@@ -34,6 +35,7 @@ const STAGE_COLORS: Record<PipelineStage, string> = {
   [PIPELINE_STAGES.READY]: '#8b5cf6', // Roxo
   [PIPELINE_STAGES.DELIVERED]: '#10b981', // Verde escuro
   [PIPELINE_STAGES.PAID]: '#16a34a', // Verde (legacy)
+  [PIPELINE_STAGES.CANCELLED]: '#ef4444', // Vermelho
 };
 
 /** Mapeamento de stage → order.status */
@@ -43,6 +45,7 @@ export const STAGE_TO_ORDER_STATUS: Record<PipelineStage, string> = {
   [PIPELINE_STAGES.READY]: 'ready',
   [PIPELINE_STAGES.DELIVERED]: 'delivered',
   [PIPELINE_STAGES.PAID]: 'paid',
+  [PIPELINE_STAGES.CANCELLED]: 'cancelled',
 };
 
 /**
@@ -157,11 +160,18 @@ export async function moveDealToStage(
   if (!stageResult) return { moved: false, reason: 'invalid_stage' };
 
   // 3. Mover deal
+  const dealStatus =
+    targetStage === PIPELINE_STAGES.CANCELLED
+      ? 'lost'
+      : targetStage === PIPELINE_STAGES.DELIVERED ||
+          targetStage === PIPELINE_STAGES.PAID
+        ? 'won'
+        : 'open';
   const { error: moveErr } = await db
     .from('deals')
     .update({
       stage_id: stageResult.id,
-      status: targetStage === PIPELINE_STAGES.DELIVERED ? 'won' : 'open',
+      status: dealStatus,
       updated_at: new Date().toISOString(),
     })
     .eq('id', dealId);
@@ -173,7 +183,12 @@ export async function moveDealToStage(
   try {
     await db
       .from('orders')
-      .update({ status: newOrderStatus })
+      .update({
+        status: newOrderStatus,
+        ...(targetStage === PIPELINE_STAGES.CANCELLED
+          ? { expired_at: new Date().toISOString() }
+          : {}),
+      })
       .eq('deal_id', dealId)
       .eq('account_id', accountId);
   } catch (err) {

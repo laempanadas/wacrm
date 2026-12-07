@@ -5,6 +5,7 @@ import { loadOrderCatalog } from '@/lib/orders/order-catalog';
 import { loadUnavailableMenuEntries } from '@/lib/orders/unavailable-menu';
 import {
   advanceOrderDraft,
+  missingComboFlavorsCount,
   orderSummary,
   type OrderDraft,
 } from '@/lib/orders/order-draft';
@@ -276,6 +277,7 @@ export function createAttendantToolExecutor(args: {
     unavailableMessage?: string;
     blockedCheckoutAttempt?: boolean;
   }) {
+    const missingComboFlavors = missingComboFlavorsCount(draft);
     return {
       stage: draft.stage,
       version: draft.version,
@@ -296,6 +298,7 @@ export function createAttendantToolExecutor(args: {
       deliveryAddress: draft.deliveryAddress ?? null,
       pickupAddress: 'Av. Industrial, 750',
       savedAddress,
+      missingComboFlavors,
       unresolved: draft.unresolved,
       needsHuman: draft.stage === 'needs_human',
       paymentCreated: draft.stage === 'payment_created',
@@ -308,12 +311,14 @@ export function createAttendantToolExecutor(args: {
           : draft.stage === 'needs_human'
             ? 'Este pedido contém pendências/observações que exigem atenção humana. Explique claramente que nenhuma cobrança foi gerada e aguarde um atendente (ou acione transferir_atendente).'
             : draft.stage === 'awaiting_confirmation' || extra?.blockedCheckoutAttempt
-              ? 'Resumo completo e validado no servidor! Apresente o resumo com o total exato (frete GRÁTIS) e peça para o cliente responder exatamente: CONFIRMO O PEDIDO — assim o link do Mercado Pago será gerado automaticamente.'
+              ? 'Resumo completo e validado no servidor! Apresente o resumo com o total exato (frete GRÁTIS), explique de forma estruturada as opções de pagamento do delivery (Link Seguro Mercado Pago ou Chave Pix, pois o entregador não leva maquininha) e peça para o cliente responder exatamente: CONFIRMO O PEDIDO.'
               : draft.items.length === 0
-                ? 'Carrinho vazio. Ajude o cliente a escolher sabores disponíveis do cardápio.'
-                : draft.deliveryKind === 'delivery'
-                  ? 'Peça o endereço completo (Rua, Número e Bairro) ou confirme o endereço salvo se houver.'
-                  : 'Mostre os itens e o total atual ao cliente e pergunte se prefere ENTREGA (frete GRÁTIS) ou RETIRADA (Av. Industrial, 750).',
+                ? 'Carrinho vazio. Ajude o cliente a escolher sabores disponíveis do cardápio (sem abordar pagamento na saudação inicial).'
+                : missingComboFlavors > 0
+                  ? `Combo anotado! Pergunte ao cliente quais os ${missingComboFlavors} sabores de empanada disponíveis ele deseja escolher para montar o combo antes de pedir o endereço.`
+                  : draft.deliveryKind === 'delivery'
+                    ? 'Peça o endereço completo (Rua, Número e Bairro) ou confirme o endereço salvo se houver.'
+                    : 'Mostre os itens e o total atual ao cliente e pergunte se prefere ENTREGA (frete GRÁTIS) ou RETIRADA (Av. Industrial, 750).',
     };
   }
 

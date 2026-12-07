@@ -33,7 +33,10 @@ export function DealQuickActions({
   const { moveDealToStage, isLoading } = useDealStageMovement();
 
   const nextStages = allStages.filter(
-    (s) => currentStage && s.position > currentStage.position
+    (s) =>
+      currentStage &&
+      s.id !== currentStage.id &&
+      (s.position > currentStage.position || s.name === 'Cancelado')
   );
 
   if (!nextStages.length || !currentStage) {

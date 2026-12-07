@@ -12,6 +12,10 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 import type { Contact, Message } from '@/types';
+import {
+  STORE_PIX_HOLDER,
+  STORE_PIX_KEY,
+} from '@/lib/orders/delivery-templates';
 
 interface QuickPixButtonProps {
   conversationId: string;
@@ -177,13 +181,17 @@ export function QuickPixButton({
         const itemsBlock = description.trim() ? `${description.trim()}\n` : '';
 
         const chatMessage =
-          `🫔 *Pedido Confirmado!*\n` +
+          `✅ *Sabores confirmados pela cozinha!*\n` +
           `${itemsBlock}` +
-          `💵 *Total: ${formattedAmount}*\n` +
+          `🚚 *Entrega:* GRÁTIS\n` +
           `${addressLine}` +
-          `💳 *Pague online com Pix ou Cartão pelo link abaixo:*\n` +
+          `💵 *Total: ${formattedAmount}*\n\n` +
+          `🔒 *Pague com 100% de segurança pelo Mercado Pago* no link oficial abaixo (aceita *Cartão de Crédito* ou *Pix Copia e Cola*):\n` +
           `${data.paymentUrl}\n\n` +
-          `Assim que o pagamento for aprovado, seu pedido entra automaticamente em preparo!`;
+          `💠 *Prefere pagar por Pix sem abrir o link?*\n` +
+          `Chave Pix (Celular): *${STORE_PIX_KEY}* (${STORE_PIX_HOLDER})\n` +
+          `_Se pagar pela chave Pix, envie o comprovante aqui no chat!_\n\n` +
+          `⚠️ _Nosso entregador apenas realiza a entrega (não leva maquininha). Assim que o pagamento for confirmado, iniciamos o preparo!_`;
 
         onSend(chatMessage);
         toast.success('Link Pix / Mercado Pago gerado e enviado na conversa!');

@@ -644,6 +644,7 @@ async function processMessage(
       phoneNumberId,
       accessToken,
       deferToAiAttendant,
+      requireRestaurantConfirmation: true,
     });
 
     if (!order && (contentText || message.text?.body)) {
@@ -893,6 +894,7 @@ async function processMessage(
               meta_message_id: message.id,
             },
       isFirstInboundMessage,
+      requireRestaurantConfirmation: true,
     });
     const flowConsumed = flowResult.consumed;
 
@@ -946,19 +948,60 @@ async function processMessage(
         contactName: contactRecord.name || contactName,
       });
 
-      // Fallback determinístico se o provedor de IA falhar em turno de pedido.
+      // Fallback determinístico se o provedor de IA falhar em turno de pedido ou dúvida.
       if (
         aiOutcome === 'provider_failed' &&
         !order &&
         (contentText || message.text?.body)
       ) {
-        await processFreeTextOrderInbound(buildTextOrderCtx(false)).catch(
-          (fallbackErr) =>
-            console.error(
-              '[webhook] fallback para fluxo determinístico após falha da IA:',
-              fallbackErr
-            )
-        );
+        try {
+          const fallbackResult = await processFreeTextOrderInbound(
+            buildTextOrderCtx(false)
+          );
+          if (!fallbackResult.handled) {
+            await handleConversationHandoff({
+              db: supabaseAdmin(),
+              accountId,
+              conversationId: conversation.id,
+              contactId: contactRecord.id,
+              text: inboundText,
+              messageId: `ai-fallback:${conversation.id}:${message.id}`,
+              reason: 'order_review',
+              send: (key, waitingText) =>
+                sendHandoffNotice(
+                  supabaseAdmin(),
+                  accountId,
+                  conversation.id,
+                  key,
+                  waitingText || HANDOFF_WAITING,
+                  async (body) => {
+                    const sent = await sendTextMessage({
+                      phoneNumberId,
+                      accessToken,
+                      to: senderPhone,
+                      text: body,
+                    });
+                    if (sent.messageId) {
+                      await supabaseAdmin().from('messages').insert({
+                        conversation_id: conversation.id,
+                        sender_type: 'bot',
+                        content_type: 'text',
+                        content_text: body,
+                        message_id: sent.messageId,
+                        status: 'sent',
+                      });
+                    }
+                    return sent;
+                  }
+                ),
+            });
+          }
+        } catch (fallbackErr) {
+          console.error(
+            '[webhook] fallback para fluxo determinístico após falha da IA:',
+            fallbackErr
+          );
+        }
       }
     }
 

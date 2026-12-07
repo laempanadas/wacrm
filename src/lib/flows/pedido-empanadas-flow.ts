@@ -126,7 +126,7 @@ export const PEDIDO_EMPANADAS_FLOW: FlowTemplate = {
       node_key: 'confirmar_delivery',
       node_type: 'send_buttons',
       config: {
-        text: 'Confira seu pedido antes do pagamento:\n{{vars.itens_lista}}\nTotal: {{vars.total_formatado}}\nEntrega: {{vars.endereco}}\nObservações: {{vars.observacoes}}\nPagamento online via Mercado Pago. Confirmar?',
+        text: 'Confira seu pedido antes do pagamento:\n{{vars.itens_lista}}\n🚚 Entrega: *GRÁTIS*\nTotal: {{vars.total_formatado}}\nEntrega: {{vars.endereco}}\nObservações: {{vars.observacoes}}\n\n💳 *Pagamento do Delivery:*\n• *Link Seguro Mercado Pago* (Cartão ou Pix Copia e Cola)\n• *Ou Chave Pix:* *11 952906285* (Banco iFood)\n_Nosso entregador apenas realiza a entrega e não leva maquininha._\n\nConfirmar?',
         buttons: [
           {
             reply_id: 'confirmar_pedido',

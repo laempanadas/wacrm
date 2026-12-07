@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback } from 'react';
 import Image from 'next/image';
 import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/hooks/use-auth';
-import type { Contact, Deal, ContactNote, Tag } from '@/types';
+import type { Contact, Deal, ContactNote, Tag, PipelineStage } from '@/types';
 import {
   Phone,
   Mail,
@@ -32,6 +32,7 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
   const { accountId } = useAuth();
   const [copied, setCopied] = useState(false);
   const [deals, setDeals] = useState<Deal[]>([]);
+  const [pipelineStages, setPipelineStages] = useState<PipelineStage[]>([]);
   const [notes, setNotes] = useState<ContactNote[]>([]);
   const [tags, setTags] = useState<(Tag & { contact_tag_id: string })[]>([]);
   const [allTags, setAllTags] = useState<Tag[]>([]);
@@ -66,7 +67,24 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
         .order('name', { ascending: true }),
     ]);
 
-    if (dealsRes.data) setDeals(dealsRes.data);
+    if (dealsRes.data) {
+      setDeals(dealsRes.data);
+      const pipelineIds = Array.from(
+        new Set(
+          dealsRes.data
+            .map((d: Deal) => d.pipeline_id)
+            .filter((id): id is string => Boolean(id))
+        )
+      );
+      if (pipelineIds.length > 0) {
+        const { data: stagesData } = await supabase
+          .from('pipeline_stages')
+          .select('*')
+          .in('pipeline_id', pipelineIds)
+          .order('position', { ascending: true });
+        if (stagesData) setPipelineStages(stagesData as PipelineStage[]);
+      }
+    }
     if (notesRes.data) setNotes(notesRes.data);
     if (tagsRes.data) {
       const mapped = tagsRes.data
@@ -280,15 +298,9 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
                       <DealQuickActions
                         deal={deal}
                         currentStage={currentStage}
-                        allStages={
-                          Array.from(
-                            new Map(
-                              deals.flatMap((d) =>
-                                d.stage ? [[d.stage.id, d.stage] as const] : []
-                              )
-                            ).values()
-                          )
-                        }
+                        allStages={pipelineStages.filter(
+                          (s) => s.pipeline_id === deal.pipeline_id
+                        )}
                         onDealUpdated={fetchContactData}
                       />
                     </div>

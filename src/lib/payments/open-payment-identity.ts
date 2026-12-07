@@ -14,6 +14,7 @@ export async function matchOpenPayment<T extends Record<string, unknown>>(
   const candidates = await Promise.all(
     rows
       .filter((row) => {
+        if (String(row.status) === 'cancelled') return false;
         const offline = ['dinheiro', 'na_retirada'].includes(
           String(row.payment_method)
         );
