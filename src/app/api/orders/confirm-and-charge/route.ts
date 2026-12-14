@@ -2,7 +2,11 @@ import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { supabaseAdmin } from '@/lib/automations/admin-client';
 import { loadOrderCatalog } from '@/lib/orders/order-catalog';
-import { orderSummary, type OrderDraft } from '@/lib/orders/order-draft';
+import {
+  missingComboFlavorsCount,
+  orderSummary,
+  type OrderDraft,
+} from '@/lib/orders/order-draft';
 import { isCompleteDeliveryAddress } from '@/lib/orders/text-order-parser';
 import { createOrderWithMercadoPago } from '@/lib/orders/create-order-with-mercado-pago';
 import { createOrderDeal } from '@/lib/orders/create-order';
@@ -132,6 +136,23 @@ export async function POST(request: Request) {
     if (draft.stage === 'payment_created') {
       return NextResponse.json(
         { error: 'O pagamento deste pedido já foi gerado e enviado.' },
+        { status: 409 }
+      );
+    }
+    if (Array.isArray(draft.unresolved) && draft.unresolved.length > 0) {
+      return NextResponse.json(
+        {
+          error: `Existem itens ou observações não confirmados neste pedido (${draft.unresolved.join('; ')}). Esclareça com o cliente ou envie a cobrança completa pelo botão Gerar Link.`,
+        },
+        { status: 409 }
+      );
+    }
+    const missingFlavors = missingComboFlavorsCount(draft);
+    if (missingFlavors > 0) {
+      return NextResponse.json(
+        {
+          error: `Faltam ${missingFlavors} sabor(es) para completar o combo antes de gerar o pagamento.`,
+        },
         { status: 409 }
       );
     }

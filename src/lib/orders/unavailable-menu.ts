@@ -6,15 +6,18 @@ import {
 
 interface MenuItemRow {
   id: string;
+  sku?: string | null;
   name: string;
   price: number | string;
   is_available: boolean;
+  aliases?: readonly string[] | null;
+  archived_at?: string | null;
 }
 
 /**
  * Derive catalog entries for items marked `is_available = false`, keeping
  * only aliases not owned by an available item so unavailable products never
- * shadow active menu entries.
+ * shadow active menu entries. Archived items are excluded.
  */
 export function unavailableCatalogEntries(
   rows: MenuItemRow[]
@@ -26,7 +29,8 @@ export function unavailableCatalogEntries(
   }> = [];
 
   for (const row of rows) {
-    const aliases = aliasesForCatalogName(row.name);
+    if (row.archived_at) continue;
+    const aliases = aliasesForCatalogName(row.name, row.aliases);
     if (row.is_available) {
       for (const alias of aliases) availableAliases.add(alias);
     } else {
@@ -46,6 +50,9 @@ export function unavailableCatalogEntries(
 
   return unavailableRows.map(({ row, aliases }) => ({
     id: row.id,
+    ...(typeof row.sku === 'string' && row.sku.trim()
+      ? { sku: row.sku.trim() }
+      : {}),
     nome: row.name,
     preco: Number.isFinite(Number(row.price)) ? Number(row.price) : 0,
     aliases: aliases.filter(
@@ -62,7 +69,7 @@ export async function loadUnavailableMenuEntries(
   try {
     const { data, error } = await db
       .from('menu_items')
-      .select('id, name, price, is_available')
+      .select('*')
       .eq('account_id', accountId);
     if (error || !Array.isArray(data)) return [];
     return unavailableCatalogEntries(data as MenuItemRow[]);

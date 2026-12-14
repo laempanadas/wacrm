@@ -15,6 +15,18 @@ describe('productNameFromCardapio', () => {
     );
   });
 
+  it('keeps emp_carne, emp_hamburguer and emp_Bacon Cheeseburger as three distinct items', () => {
+    expect(productNameFromCardapio('emp_carne')).toBe(
+      'Empanada de Carne com Ovos'
+    );
+    expect(productNameFromCardapio('emp_hamburguer')).toBe(
+      'Empanada Hamburguer'
+    );
+    expect(productNameFromCardapio('emp_Bacon Cheeseburger')).toBe(
+      'Empanada Bacon Cheeseburger'
+    );
+  });
+
   it('returns undefined for unknown ids', () => {
     expect(productNameFromCardapio('nao_existe')).toBeUndefined();
   });

@@ -87,6 +87,13 @@ CROSS JOIN (
       NULL::text
     ),
     (
+      'Empanada Hamburguer',
+      14.00::numeric(10,2),
+      'Empanadas Salgadas',
+      'Hambúrguer bovino artesanal com queijo cheddar derretido e bacon.',
+      NULL::text
+    ),
+    (
       'Empanada de Calabresa com Cream Cheese',
       14.00::numeric(10,2),
       'Empanadas Salgadas',

@@ -452,6 +452,8 @@ export function DealForm({
                 title={`${title || 'Pedido'} — La Empanadas`}
                 amount={Number(value)}
                 externalReference={deal.id}
+                contactId={contactId || undefined}
+                conversationId={deal.conversation_id ?? undefined}
                 payerName={
                   contacts.find((c) => c.id === contactId)?.name ?? undefined
                 }

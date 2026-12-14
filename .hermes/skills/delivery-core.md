@@ -23,11 +23,12 @@ Fonte versionada: `assets/js/cardapio.json`. Não invente preços, renomeie IDs 
 | emp_queijo_tomate | Empanada de Queijo, Tomate, Manjericão e Orégano | R$ 14,00 |
 | emp_queijo_cebola | Empanada de Queijo com Cebola Caramelizada | R$ 14,00 |
 | emp_palmito | Empanada de Palmito | R$ 14,00 |
-| emp_hamburguer | Empanada de Carne com Ovos | R$ 14,00 |
+| emp_carne | Empanada de Carne com Ovos | R$ 14,00 |
 | emp_ Frango com Espinafre e Cheddar | Empanada de Frango com Espinafre e Cheddar | R$ 14,00 |
 | emp_Espinafre com Ricota e Tomate Seco | Empanada de Espinafre com Ricota e Tomate Seco | R$ 14,00 |
 | emp_Escarola com Queijo | Empanada de Escarola com Queijo | R$ 14,00 |
 | emp_Bacon Cheeseburger | Empanada Bacon Cheeseburger | R$ 14,00 |
+| emp_hamburguer | Empanada Hamburguer | R$ 14,00 |
 | empcalabresa | Empanada de Calabresa com Cream Cheese | R$ 14,00 |
 | empchocolate | Empanada de Chocolate ao Leite com Morango | R$ 16,90 |
 | emp_Atum | Empanada de Atum com Queijo | R$ 14,00 |

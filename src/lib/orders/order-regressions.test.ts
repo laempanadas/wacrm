@@ -46,7 +46,7 @@ describe('lossless order extraction', () => {
     expect(parsed.deliveryAddress).toBe('Rua Flores, 10 Centro');
     expect(parsed.items.map((item) => item.quantity)).toEqual([2, 1]);
     expect(parsed.items.map((item) => item.id)).toEqual([
-      'emp_hamburguer',
+      'emp_carne',
       'empcalabresa',
     ]);
     expect(parsed.unresolved).toEqual([]);
@@ -129,7 +129,7 @@ describe('lossless order extraction', () => {
     expect(result.items).toHaveLength(5);
     expect(
       result.items
-        .filter((item) => item.id === 'emp_hamburguer')
+        .filter((item) => item.id === 'emp_carne')
         .map((item) => item.quantity)
     ).toEqual([2, 5]);
     expect(result.items[1]).toMatchObject({

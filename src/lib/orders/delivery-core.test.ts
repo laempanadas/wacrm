@@ -46,7 +46,7 @@ describe('permanent delivery project rules', () => {
       expect(skill).toContain(required);
   });
 
-  it('keeps the 045 seed aligned with all 26 official items and prices', () => {
+  it('keeps the 045 seed aligned with all official items and prices', () => {
     const seedPath = 'supabase/migrations/045_seed_official_menu_items.sql';
     expect(existsSync(seedPath)).toBe(true);
     const seedSql = readFileSync(seedPath, 'utf8');
@@ -67,7 +67,7 @@ describe('permanent delivery project rules', () => {
     expect(carneOrder.unresolved).toEqual([]);
     expect(carneOrder.items).toEqual([
       expect.objectContaining({
-        id: 'emp_hamburguer',
+        id: 'emp_carne',
         title: 'Empanada de Carne com Ovos',
         quantity: 2,
         unitPrice: 14,

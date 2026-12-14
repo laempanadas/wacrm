@@ -13,7 +13,14 @@ import {
   classifyItemNotes,
   classifyNote,
 } from './kitchen-notes';
-import { normalizeSiteOrderText } from './site-order-parser';
+import {
+  isSiteOrderMessage,
+  normalizeSiteOrderText,
+  parseSiteOrderToJson,
+  type SiteOrderJsonItem,
+  type SiteOrderJsonPayload,
+} from './site-order-parser';
+import { findOfficialCatalogMetadata } from '@/lib/cardapio/unified-catalog';
 
 export interface ParsedOrderItem {
   id: string;
@@ -23,6 +30,7 @@ export interface ParsedOrderItem {
   totalPrice: number;
   notes?: string;
   requestedText?: string;
+  comboFlavorsCount?: number;
 }
 
 export interface ParsedOrderResult {
@@ -69,9 +77,11 @@ const WORD_TO_NUMBER: Record<string, number> = {
 
 export interface ProductCatalogEntry {
   id: string;
+  sku?: string;
   nome: string;
   preco: number;
   aliases: string[];
+  comboFlavorsCount?: number;
 }
 
 export const CATALOG_PRODUCTS: ProductCatalogEntry[] = [
@@ -321,10 +331,11 @@ export const CATALOG_PRODUCTS: ProductCatalogEntry[] = [
     ],
   },
   {
-    id: 'emp_hamburguer',
+    id: 'emp_carne',
     nome: 'Empanada de Carne com Ovos',
     preco: 14.0,
     aliases: [
+      'empanada carne com ovo',
       'carne com ovos',
       'carne com ovo',
       'carne e ovo',
@@ -400,6 +411,16 @@ export const CATALOG_PRODUCTS: ProductCatalogEntry[] = [
     ],
   },
   {
+    id: 'emp_hamburguer',
+    nome: 'Empanada Hamburguer',
+    preco: 14.0,
+    aliases: [
+      'empanada hamburguer',
+      'empanada de hamburguer',
+      'hamburguer',
+    ],
+  },
+  {
     id: 'empcalabresa',
     nome: 'Empanada de Calabresa com Cream Cheese',
     preco: 14.0,
@@ -461,7 +482,10 @@ export const CATALOG_PRODUCTS: ProductCatalogEntry[] = [
 ];
 
 /** Alias dictionary only. The legacy prices are NEVER used by the live order flow. */
-export function aliasesForCatalogName(name: string): string[] {
+export function aliasesForCatalogName(
+  name: string,
+  extraAliases?: readonly string[] | null
+): string[] {
   const full = normalize(name);
   const short = full.replace(/^empanadas?\s+(?:de\s+)?/, '');
   const known = CATALOG_PRODUCTS.find(
@@ -471,11 +495,16 @@ export function aliasesForCatalogName(name: string): string[] {
     /^(carne|calabresa|escarola|palmito|frango|atum|espinafre)\b/.exec(
       short
     )?.[1];
+  const custom = (extraAliases ?? [])
+    .filter((a): a is string => typeof a === 'string')
+    .map((a) => normalize(a))
+    .filter(Boolean);
   return Array.from(
     new Set([
       full,
       short,
       ...(known?.aliases ?? []),
+      ...custom,
       ...(shorthand ? [shorthand] : []),
     ])
   );
@@ -539,6 +568,10 @@ export function isOrderOpeningWithoutItems(text: string): boolean {
  */
 export function hasOrderIntent(text: string): boolean {
   if (!text || text.trim().length === 0) return false;
+  if (isSiteOrderMessage(text)) {
+    const sitePayload = parseSiteOrderToJson(text);
+    if (sitePayload && sitePayload.items.length > 0) return true;
+  }
   const cleanedText = normalizeSiteOrderText(text);
   const normalized = normalize(cleanedText);
 
@@ -735,12 +768,187 @@ export function parseTextOrder(text: string): ParsedOrderResult {
   );
 }
 
+const SITE_UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function stripUnavailablePrefix(id: string): string {
+  return id.startsWith('__unavailable__:')
+    ? id.slice('__unavailable__:'.length)
+    : id;
+}
+
+function resolveSiteItemInCatalog(
+  siteItem: SiteOrderJsonItem,
+  catalog: ProductCatalogEntry[]
+): ProductCatalogEntry | null {
+  const cleanSku = siteItem.sku?.trim();
+  if (cleanSku) {
+    if (SITE_UUID_REGEX.test(cleanSku)) {
+      const byUuid = catalog.filter(
+        (entry) =>
+          stripUnavailablePrefix(entry.id).toLowerCase() ===
+          cleanSku.toLowerCase()
+      );
+      if (byUuid.length === 1) return byUuid[0];
+    }
+
+    const skuKey = cleanSku.toLowerCase().replace(/\s+/g, '');
+    const byExplicitSku = catalog.filter(
+      (entry) =>
+        typeof entry.sku === 'string' &&
+        entry.sku.toLowerCase().replace(/\s+/g, '') === skuKey
+    );
+    if (byExplicitSku.length === 1) return byExplicitSku[0];
+
+    const official = findOfficialCatalogMetadata(null, cleanSku);
+    if (official) {
+      const targetName = normalize(official.name);
+      const byOfficialName = catalog.filter(
+        (entry) => normalize(entry.nome) === targetName
+      );
+      if (byOfficialName.length === 1) return byOfficialName[0];
+    }
+
+    const byLegacyId = catalog.filter(
+      (entry) =>
+        stripUnavailablePrefix(entry.id).toLowerCase().replace(/\s+/g, '') ===
+        skuKey
+    );
+    if (byLegacyId.length === 1) return byLegacyId[0];
+  }
+
+  if (siteItem.name?.trim()) {
+    const targetNorm = normalize(siteItem.name);
+    const shortNorm = targetNorm.replace(/^empanadas?\s+(?:de\s+)?/, '');
+    const byAlias = catalog.filter((entry) =>
+      [entry.nome, ...entry.aliases].some((alias) => {
+        const aliasNorm = normalize(alias);
+        return aliasNorm === targetNorm || aliasNorm === shortNorm;
+      })
+    );
+    if (byAlias.length === 1) return byAlias[0];
+  }
+
+  return null;
+}
+
+function parseStructuredSitePayload(
+  sitePayload: SiteOrderJsonPayload,
+  rawText: string,
+  catalog: ProductCatalogEntry[]
+): ParsedOrderResult {
+  const items: ParsedOrderItem[] = [];
+  const unresolved: string[] = [];
+  const orderNotes = sitePayload.notes.filter(Boolean);
+
+  for (const siteItem of sitePayload.items) {
+    const qty = siteItem.quantity;
+    if (!Number.isSafeInteger(qty) || qty <= 0) {
+      unresolved.push(
+        `${siteItem.quantity}x ${siteItem.name || siteItem.sku || 'item'}`.trim()
+      );
+      continue;
+    }
+
+    const matched = resolveSiteItemInCatalog(siteItem, catalog);
+    if (
+      !matched ||
+      !Number.isFinite(matched.preco) ||
+      matched.preco <= 0
+    ) {
+      unresolved.push(
+        `${qty}x ${siteItem.name || siteItem.sku || 'item'}`.trim()
+      );
+      continue;
+    }
+
+    let itemNotes = siteItem.notes?.trim() || undefined;
+    if (siteItem.flavors && siteItem.flavors.length > 0) {
+      const resolvedFlavors: string[] = [];
+      for (const flavor of siteItem.flavors) {
+        const fQty = flavor.quantity;
+        const matchedFlavor = resolveSiteItemInCatalog(flavor, catalog);
+        if (!matchedFlavor || !Number.isSafeInteger(fQty) || fQty <= 0) {
+          unresolved.push(
+            `${flavor.quantity}x ${flavor.name || flavor.sku || 'sabor'}`.trim()
+          );
+          continue;
+        }
+        if (matchedFlavor.id.startsWith('__unavailable__:')) {
+          items.push({
+            id: matchedFlavor.id,
+            title: matchedFlavor.nome,
+            quantity: fQty,
+            unitPrice: matchedFlavor.preco,
+            totalPrice:
+              (Math.round(matchedFlavor.preco * 100) * fQty) / 100,
+            requestedText: `${fQty}x ${flavor.name || matchedFlavor.nome}`,
+          });
+          continue;
+        }
+        resolvedFlavors.push(`${fQty}x ${matchedFlavor.nome}`);
+        if (flavor.notes?.trim()) {
+          itemNotes = appendKitchenNotes(itemNotes, [flavor.notes.trim()]);
+        }
+      }
+      if (resolvedFlavors.length > 0) {
+        const comboLine = `Sabores do combo: ${resolvedFlavors.join(', ')}`;
+        itemNotes = itemNotes ? `${comboLine}\n${itemNotes}` : comboLine;
+      }
+    }
+
+    if (orderNotes.length > 0) {
+      itemNotes = appendKitchenNotes(itemNotes, orderNotes);
+    }
+
+    items.push({
+      id: matched.id,
+      title: matched.nome,
+      quantity: qty,
+      unitPrice: matched.preco,
+      totalPrice: (Math.round(matched.preco * 100) * qty) / 100,
+      ...(itemNotes ? { notes: itemNotes } : {}),
+      ...(matched.comboFlavorsCount && matched.comboFlavorsCount > 0
+        ? { comboFlavorsCount: matched.comboFlavorsCount }
+        : {}),
+      requestedText: `${qty}x ${siteItem.name || matched.nome}`.trim(),
+    });
+  }
+
+  const total =
+    items.reduce((sum, item) => sum + Math.round(item.totalPrice * 100), 0) /
+    100;
+  const deliveryKind = sitePayload.deliveryKind;
+  const deliveryAddress =
+    deliveryKind === 'retirada' ? undefined : sitePayload.deliveryAddress;
+
+  return {
+    hasItems: items.length > 0,
+    items,
+    total,
+    totalFormatted: `R$ ${total.toFixed(2).replace('.', ',')}`,
+    ...(deliveryAddress ? { deliveryAddress } : {}),
+    ...(deliveryKind ? { deliveryKind } : {}),
+    rawText,
+    unresolved,
+    ...(orderNotes.length > 0 ? { orderNotes } : {}),
+    requiresKitchenReview: items.some(
+      (item) => item.notes && classifyItemNotes(item.notes) === 'review'
+    ),
+  };
+}
+
 /** Production callers must supply the tenant's live catalog, never mock prices. */
 export function parseCatalogOrder(
   text: string,
   catalog: ProductCatalogEntry[]
 ): ParsedOrderResult {
-  const source = normalizeSiteOrderText((text || '').normalize('NFC').trim());
+  const normalizedInput = (text || '').normalize('NFC').trim();
+  const sitePayload = parseSiteOrderToJson(normalizedInput);
+  if (sitePayload) {
+    return parseStructuredSitePayload(sitePayload, text, catalog);
+  }
+  const source = normalizeSiteOrderText(normalizedInput);
   const address = extractAddressFromText(source);
   const addressStart = address ? source.indexOf(address) : -1;
   const extractedDeliveryKind = address
@@ -754,7 +962,7 @@ export function parseCatalogOrder(
       ? source
           .slice(0, addressStart)
           .replace(
-            /(?:,?\s*(?:entregar|entrega|manda)\s*(?:na|no|em)?\s*|vou\s+colocar\s+o\s+endere[cç]o\s+aqui:\s*)$/i,
+            /(?:,?\s*(?:entregar|entrega|manda)\s*(?:na|no|em)?\s*|(?:vou\s+colocar\s+o\s+)?endere[cç]o(?:\s+de\s+entrega)?(?:\s+aqui)?\s*:\s*)$/i,
             ''
           ) +
         '\n' +
@@ -897,6 +1105,11 @@ export function parseCatalogOrder(
       .join('\n')
       .replace(/[,;.\n\s!]+$/g, '')
       .replace(/\s+e\s*$/i, '')
+      .replace(
+        /^(?:[:\-–—,\s]+)?(?:sendo|sabores(?:\s+do\s+combo)?|escolhas?)\s*[:\-–—]?\s*$/i,
+        ''
+      )
+      .replace(/^[:\-–—]+$/, '')
       .trim();
     if (
       !Number.isSafeInteger(match.quantity) ||
@@ -916,6 +1129,10 @@ export function parseCatalogOrder(
         totalPrice:
           (Math.round(match.product.preco * 100) * match.quantity) / 100,
         ...(suffix ? { notes: suffix } : {}),
+        ...(match.product.comboFlavorsCount &&
+        match.product.comboFlavorsCount > 0
+          ? { comboFlavorsCount: match.product.comboFlavorsCount }
+          : {}),
         requestedText: orderText.slice(match.start, match.end).trim(),
       },
     ];
@@ -1032,10 +1249,10 @@ export function extractAddressFromText(text: string): string | null {
         )
           return false;
         return !(
-          /^(?:(?:(?:apto|apt|ap|apartamento|bloco|torre|casa|lote|quadra|andar|sala|km)\s*\.?\s*[a-z0-9]+|\d+\s*(?:andar|bloco|torre|apartamento|apto|apt|ap|casa|lote|quadra|sala)|cep\s*\d{5}-?\d{3}|sem\s+(?:numero(?:\s+no\s+portao)?|saida)|com\s+(?:portaria|acesso|entrada))\s*)+$/.test(
+          /^(?:(?:(?:apto|apt|ap|apartamento|bloco|torre|lote|quadra|andar|sala|km)\s*\.?\s*[a-z0-9]+|(?:casa|sobrado|fundos|frente|terreo)(?:\s*\.?\s*[a-z0-9]+)?|\d+\s*(?:andar|bloco|torre|apartamento|apto|apt|ap|casa|lote|quadra|sala)|(?:cep\s*)?\d{5}-\d{3}|cep\s*\d{8}|sem\s+(?:numero(?:\s+no\s+portao)?|saida)|com\s+(?:portaria|acesso|entrada)|santo\s+andre|sao\s+caetano(?:\s+do\s+sul)?|sao\s+bernardo(?:\s+do\s+campo)?|sao\s+paulo|diadema|maua|ribeirao\s+pires|brasil)\s*)+$/.test(
             normalize(clause)
           ) ||
-          /^(?:AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)$/.test(
+          /^(?:AC|AL|AP|AM|BA|CE|DF|ES|GO|MA|MT|MS|MG|PA|PB|PR|PE|PI|RJ|RN|RS|RO|RR|SC|SP|SE|TO)$/i.test(
             clause
           )
         );

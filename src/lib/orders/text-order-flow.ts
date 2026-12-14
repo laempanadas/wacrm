@@ -1,6 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { correctFlowCheckout } from '@/lib/flows/checkout-consent';
-import { hasOrderIntent, isCompleteDeliveryAddress } from './text-order-parser';
+import {
+  hasOrderIntent,
+  isCompleteDeliveryAddress,
+  isOrderOpeningWithoutItems,
+} from './text-order-parser';
 import { loadOrderCatalog } from './order-catalog';
 import { loadUnavailableMenuEntries } from './unavailable-menu';
 import { groundCatalogOrder } from '@/lib/flows/catalog-order';
@@ -178,6 +182,124 @@ export async function recordOrderInboundError(
 // Cheap lookup gate only: this never grants priority without catalog parsing.
 const QUANTITY_CANDIDATE =
   /\d|\b(?:um|uma|dois|duas|tr[eê]s|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|d[uú]zia)\b/i;
+
+const SETTLED_ORDER_STATUSES = [
+  'paid',
+  'payment_approved',
+  'completed',
+  'cancelled',
+];
+
+function isGreetingOrNewOrderOpening(text: string): boolean {
+  const norm = text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+  if (!norm) return false;
+  if (
+    /^(?:oi|ola|opa|bom\s+dia|boa\s+tarde|boa\s+noite)(?:[,!.\s]+(?:tudo\s+bem|td\s+bem))?[.!]*$/.test(
+      norm
+    )
+  ) {
+    return true;
+  }
+  if (/^(?:novo\s+pedido|outro\s+pedido)[.!]*$/.test(norm)) {
+    return true;
+  }
+  return isOrderOpeningWithoutItems(text);
+}
+
+async function resolveEffectiveDraftPaymentStatus(
+  db: SupabaseClient,
+  accountId: string,
+  contactId: string,
+  draft: Partial<OrderDraft>,
+  fallbackUpdatedAt?: string | null
+): Promise<string | null> {
+  const reference =
+    draft.paymentReference ||
+    (draft.id && draft.version !== undefined
+      ? `TEXT-${draft.id}-${draft.version}`
+      : '');
+
+  let linkedStatus: string | null = null;
+  let linkedCreatedAt: string | null = null;
+  if (reference) {
+    const { data: linkedOrder, error: linkedError } = await db
+      .from('orders')
+      .select('status, created_at')
+      .eq('account_id', accountId)
+      .eq('contact_id', contactId)
+      .eq('external_reference', reference)
+      .maybeSingle();
+    if (linkedError) throw linkedError;
+    linkedStatus =
+      typeof linkedOrder?.status === 'string' ? linkedOrder.status : null;
+    linkedCreatedAt =
+      typeof (linkedOrder as { created_at?: unknown } | null)?.created_at ===
+      'string'
+        ? ((linkedOrder as { created_at: string }).created_at ?? null)
+        : null;
+  }
+
+  if (
+    linkedStatus === 'checkout_processing' ||
+    linkedStatus === 'checkout_uncertain' ||
+    (linkedStatus && SETTLED_ORDER_STATUSES.includes(linkedStatus))
+  ) {
+    return linkedStatus;
+  }
+
+  // Se um pagamento posterior (ex.: link manual PED-* gerado pelo atendente) já
+  // foi quitado após este rascunho/cobrança antiga, o ciclo anterior está encerrado.
+  const baselineMs = Date.parse(
+    linkedCreatedAt || draft.cartUpdatedAt || fallbackUpdatedAt || ''
+  );
+  if (Number.isFinite(baselineMs)) {
+    try {
+      const baseQuery = db
+        .from('orders')
+        .select('status, created_at')
+        .eq('account_id', accountId)
+        .eq('contact_id', contactId);
+      if (
+        typeof (baseQuery as unknown as { in?: unknown }).in === 'function' &&
+        typeof (baseQuery as unknown as { order?: unknown }).order ===
+          'function'
+      ) {
+        const { data: latestSettled } = await baseQuery
+          .in('status', ['paid', 'payment_approved', 'completed'])
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        const settledStatus =
+          typeof latestSettled?.status === 'string'
+            ? latestSettled.status
+            : null;
+        const settledAtMs = Date.parse(
+          typeof (latestSettled as { created_at?: unknown } | null)
+            ?.created_at === 'string'
+            ? (latestSettled as { created_at: string }).created_at
+            : ''
+        );
+        if (
+          settledStatus &&
+          SETTLED_ORDER_STATUSES.includes(settledStatus) &&
+          Number.isFinite(settledAtMs) &&
+          settledAtMs > baselineMs
+        ) {
+          return settledStatus;
+        }
+      }
+    } catch {
+      // Mocks parciais de testes unitários sem suporte a .in/.order mantêm linkedStatus
+    }
+  }
+
+  return linkedStatus;
+}
 
 async function handoff(
   context: TextOrderFlowContext,
@@ -489,6 +611,23 @@ export async function processFreeTextOrderInbound(
     );
     const repeatRequested = isRepeatOrderIntent(ctx.inboundText);
     if (
+      existingState?.stage === 'payment_created' &&
+      !repeatRequested &&
+      !hasOrderIntent(ctx.inboundText) &&
+      isGreetingOrNewOrderOpening(ctx.inboundText)
+    ) {
+      const settledCheck = await resolveEffectiveDraftPaymentStatus(
+        db,
+        ctx.accountId,
+        ctx.contactRecord.id,
+        existingState,
+        existing?.updated_at ?? null
+      );
+      if (settledCheck && SETTLED_ORDER_STATUSES.includes(settledCheck)) {
+        return { handled: false };
+      }
+    }
+    if (
       !hasActiveDraft &&
       !repeatRequested &&
       !hasOrderIntent(ctx.inboundText) &&
@@ -693,17 +832,13 @@ export async function processFreeTextOrderInbound(
       previous.items.length &&
       hasOrderIntent(newOrderText(ctx.inboundText))
     ) {
-      const { data: linkedOrder, error: linkedError } = await db
-        .from('orders')
-        .select('status')
-        .eq('account_id', ctx.accountId)
-        .eq('contact_id', ctx.contactRecord.id)
-        .eq(
-          'external_reference',
-          previous.paymentReference || `TEXT-${previous.id}-${previous.version}`
-        )
-        .maybeSingle();
-      if (linkedError) throw linkedError;
+      const effectiveStatus = await resolveEffectiveDraftPaymentStatus(
+        db,
+        ctx.accountId,
+        ctx.contactRecord.id,
+        previous,
+        existing?.updated_at ?? null
+      );
       const activity = Date.parse(
         (previous as OrderDraft & { cartUpdatedAt?: string }).cartUpdatedAt ||
           existing?.updated_at ||
@@ -713,7 +848,7 @@ export async function processFreeTextOrderInbound(
         shouldStartNewDraft(
           previous,
           ctx.inboundText,
-          linkedOrder?.status ?? null,
+          effectiveStatus,
           activity
         )
       ) {

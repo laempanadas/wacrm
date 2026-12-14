@@ -14,6 +14,10 @@ import {
   Pencil,
   Trash2,
   Upload,
+  RefreshCw,
+  Link2,
+  CheckCircle2,
+  Globe,
 } from 'lucide-react';
 import {
   Card,
@@ -39,19 +43,34 @@ import {
   MENU,
   formatBRL,
   buildWhatsappMenuText,
-  getMockMenuItems,
   DEFAULT_EMPANADA_IMAGE,
   type DynamicMenuItem,
 } from '@/lib/cardapio/menu';
+import {
+  DEFAULT_PRODUCT_PLACEHOLDER_IMAGE,
+  generateSkuFromName,
+  inferComboFlavorsFromName,
+  parseAliasesInput,
+} from '@/lib/cardapio/unified-catalog';
+import {
+  MEDIA_MAX_BYTES_BY_KIND,
+  uploadAccountMedia,
+} from '@/lib/storage/upload-media';
 
 export interface MenuItemData {
   id: string;
+  sku?: string | null;
   name: string;
   price: number;
   category: string;
   is_available: boolean;
   description?: string | null;
   image_url?: string | null;
+  aliases?: string[];
+  combo_flavors_count?: number;
+  sort_order?: number;
+  meta_sync_status?: 'pending' | 'synced' | 'error' | 'skipped';
+  meta_last_error?: string | null;
   created_at?: string;
   updated_at?: string;
 }
@@ -61,9 +80,8 @@ const CATEGORY_OPTIONS = [
   'Empanadas Doces',
   'Combos',
   'Bebidas',
+  'Vinhos',
 ];
-
-const LOCAL_STORAGE_KEY = 'la_empanadas_cardapio';
 
 export function CardapioView() {
   const [items, setItems] = useState<MenuItemData[]>([]);
@@ -71,10 +89,18 @@ export function CardapioView() {
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
+  // Meta Catalog Integration State
+  const [metaCatalogId, setMetaCatalogId] = useState('');
+  const [metaCatalogName, setMetaCatalogName] = useState<string | null>(null);
+  const [metaStatusReason, setMetaStatusReason] = useState<string | null>(null);
+  const [metaSyncing, setMetaSyncing] = useState(false);
+  const [accountId, setAccountId] = useState<string | null>(null);
+
   // Dialog & Form State (New / Edit)
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<MenuItemData | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
 
   // Delete Confirmation State
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
@@ -88,83 +114,70 @@ export function CardapioView() {
   const [newImageUrl, setNewImageUrl] = useState('');
   const [imagePreview, setImagePreview] = useState('');
   const [newAvailable, setNewAvailable] = useState(true);
+  const [newSku, setNewSku] = useState('');
+  const [skuManuallyEdited, setSkuManuallyEdited] = useState(false);
+  const [newAliasesText, setNewAliasesText] = useState('');
+  const [newComboFlavorsCount, setNewComboFlavorsCount] = useState('0');
 
-  // Helper to sync state and localStorage simultaneously
-  const updateItemsAndStorage = useCallback(
-    (newItemsOrFn: MenuItemData[] | ((prev: MenuItemData[]) => MenuItemData[])) => {
-      setItems((prev) => {
-        const nextItems =
-          typeof newItemsOrFn === 'function' ? newItemsOrFn(prev) : newItemsOrFn;
-        try {
-          localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(nextItems));
-        } catch (e) {
-          console.warn('[CardapioView] localStorage write error:', e);
-        }
-        return nextItems;
-      });
-    },
-    []
-  );
-
-  // Load menu items from API with localStorage fallback
   const fetchMenu = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
 
-      // Check localStorage first for instant render
-      try {
-        const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            setItems(parsed);
-          }
-        }
-      } catch (e) {
-        console.warn('[CardapioView] localStorage read warning:', e);
-      }
-
       const res = await fetch('/api/menu');
       if (!res.ok) {
-        throw new Error('Falha ao carregar o cardápio da API.');
+        const body = await res.json().catch(() => ({}));
+        throw new Error(
+          body.error || 'Falha ao carregar o cardápio do banco de dados.'
+        );
       }
       const data = await res.json();
-      const fetchedItems = data.items && data.items.length > 0 ? data.items : null;
-
-      if (fetchedItems && fetchedItems.length > 0) {
-        updateItemsAndStorage(fetchedItems);
-      } else if (items.length === 0) {
-        const mocks = getMockMenuItems();
-        updateItemsAndStorage(mocks);
-      }
+      setItems(Array.isArray(data.items) ? data.items : []);
     } catch (err) {
-      console.warn('[CardapioView] fetch error, using localStorage / mock fallback:', err);
-      if (items.length === 0) {
-        try {
-          const cached = localStorage.getItem(LOCAL_STORAGE_KEY);
-          if (cached) {
-            const parsed = JSON.parse(cached);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              setItems(parsed);
-              setLoading(false);
-              return;
-            }
-          }
-        } catch {}
-        const mocks = getMockMenuItems();
-        updateItemsAndStorage(mocks);
-      }
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao carregar o cardápio. Verifique sua conexão.'
+      );
     } finally {
       setLoading(false);
     }
-  }, [updateItemsAndStorage, items.length]);
+  }, []);
+
+  const fetchMetaCatalogInfo = useCallback(async () => {
+    try {
+      const res = await fetch('/api/menu/sync-meta');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (typeof data.accountId === 'string') setAccountId(data.accountId);
+      if (typeof data.catalogId === 'string' && data.catalogId) {
+        setMetaCatalogId(data.catalogId);
+      }
+      if (typeof data.catalogName === 'string') {
+        setMetaCatalogName(data.catalogName);
+      }
+      if (typeof data.reason === 'string') {
+        setMetaStatusReason(data.reason);
+      }
+    } catch {
+      // Silencioso: a tela do cardápio continua funcionando mesmo sem WABA conectada
+    }
+  }, []);
 
   useEffect(() => {
     void fetchMenu();
-  }, [fetchMenu]);
+    void fetchMetaCatalogInfo();
+  }, [fetchMenu, fetchMetaCatalogInfo]);
 
-  // Open dialog for creating new item
+  const existingSkus = useMemo(
+    () =>
+      items
+        .filter((i) => !editingItem || i.id !== editingItem.id)
+        .map((i) => i.sku || '')
+        .filter(Boolean),
+    [items, editingItem]
+  );
+
   function handleOpenCreate() {
     setEditingItem(null);
     setNewName('');
@@ -174,37 +187,90 @@ export function CardapioView() {
     setNewImageUrl('');
     setImagePreview('');
     setNewAvailable(true);
+    setNewSku('');
+    setSkuManuallyEdited(false);
+    setNewAliasesText('');
+    setNewComboFlavorsCount('0');
     setDialogOpen(true);
   }
 
-  // Open dialog for editing an existing item
   function handleOpenEdit(item: MenuItemData) {
     setEditingItem(item);
     setNewName(item.name || '');
-    setNewPrice(String(item.price ?? ''));
+    setNewPrice(String(item.price ?? '').replace('.', ','));
     setNewCategory(item.category || CATEGORY_OPTIONS[0]);
     setNewDescription(item.description || '');
     setNewImageUrl(item.image_url || '');
-    setImagePreview(item.image_url || DEFAULT_EMPANADA_IMAGE);
+    setImagePreview(item.image_url || DEFAULT_PRODUCT_PLACEHOLDER_IMAGE);
     setNewAvailable(item.is_available ?? true);
+    setNewSku(item.sku || generateSkuFromName(item.name, item.category));
+    setSkuManuallyEdited(true);
+    setNewAliasesText((item.aliases ?? []).join(', '));
+    setNewComboFlavorsCount(String(item.combo_flavors_count ?? 0));
     setDialogOpen(true);
   }
 
-  // Handle local file upload preview
-  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const result = event.target?.result as string;
-        setImagePreview(result);
-        setNewImageUrl(result);
-      };
-      reader.readAsDataURL(file);
+  function handleNameChange(value: string) {
+    setNewName(value);
+    if (!editingItem && !skuManuallyEdited) {
+      setNewSku(
+        value.trim()
+          ? generateSkuFromName(value, newCategory, existingSkus)
+          : ''
+      );
+      if (newCategory === 'Combos') {
+        const inferred = inferComboFlavorsFromName(value);
+        if (inferred > 0) setNewComboFlavorsCount(String(inferred));
+      }
     }
   }
 
-  // Group items by category
+  function handleCategoryChange(category: string) {
+    setNewCategory(category);
+    if (!editingItem && !skuManuallyEdited && newName.trim()) {
+      setNewSku(generateSkuFromName(newName, category, existingSkus));
+    }
+    if (category === 'Combos' && Number(newComboFlavorsCount) === 0) {
+      const inferred = inferComboFlavorsFromName(newName);
+      setNewComboFlavorsCount(String(inferred > 0 ? inferred : 4));
+    } else if (category !== 'Combos' && !editingItem) {
+      setNewComboFlavorsCount('0');
+    }
+  }
+
+  async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    if (file.size > MEDIA_MAX_BYTES_BY_KIND.image) {
+      toast.error('A imagem deve ter no máximo 5 MB.');
+      return;
+    }
+
+    setUploadingImage(true);
+    try {
+      let uploaded;
+      try {
+        uploaded = await uploadAccountMedia('menu-media', file);
+      } catch {
+        // Fallback automático caso a migration 052 ainda não tenha criado o bucket `menu-media`
+        uploaded = await uploadAccountMedia('flow-media', file);
+      }
+      setNewImageUrl(uploaded.publicUrl);
+      setImagePreview(uploaded.publicUrl);
+      toast.success('Foto enviada com sucesso!');
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível enviar a foto para o Storage.';
+      toast.error(msg);
+    } finally {
+      setUploadingImage(false);
+    }
+  }
+
   const groupedCategories = useMemo(() => {
     const map = new Map<string, MenuItemData[]>();
 
@@ -247,45 +313,66 @@ export function CardapioView() {
     return result;
   }, [items]);
 
-  // Toggle availability in real-time
   async function handleToggleAvailability(item: MenuItemData) {
     const updatedStatus = !item.is_available;
 
-    updateItemsAndStorage((prev) =>
+    setItems((prev) =>
       prev.map((i) =>
         i.id === item.id ? { ...i, is_available: updatedStatus } : i
       )
     );
 
     try {
-      await fetch(`/api/menu/${item.id}`, {
+      const res = await fetch(`/api/menu/${item.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ is_available: updatedStatus }),
       });
 
+      if (!res.ok) {
+        throw new Error('Falha ao atualizar disponibilidade.');
+      }
+
+      const body = await res.json().catch(() => ({}));
+      if (body.item) {
+        setItems((prev) =>
+          prev.map((i) => (i.id === item.id ? { ...i, ...body.item } : i))
+        );
+      }
+
       toast.success(
         updatedStatus
-          ? `${item.name} ativado!`
-          : `${item.name} pausado (esgotado)!`
+          ? `${item.name} ativado no WhatsApp, Site e Meta!`
+          : `${item.name} pausado (esgotado) no WhatsApp, Site e Meta!`
       );
     } catch (err) {
-      console.warn('[CardapioView] toggle warning:', err);
-      toast.success(
-        updatedStatus
-          ? `${item.name} ativado!`
-          : `${item.name} pausado (esgotado)!`
+      setItems((prev) =>
+        prev.map((i) =>
+          i.id === item.id ? { ...i, is_available: item.is_available } : i
+        )
+      );
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao atualizar disponibilidade.'
       );
     }
   }
 
-  // Save item (Create or Edit)
   async function handleSaveItem(e: React.FormEvent) {
     e.preventDefault();
     if (!newName.trim() || !newCategory.trim() || !newPrice.trim()) {
       toast.error('Preencha nome, categoria e preço.');
       return;
     }
+
+    const comboCount = Math.max(
+      0,
+      Math.min(30, Math.trunc(Number(newComboFlavorsCount) || 0))
+    );
+    const resolvedSku =
+      newSku.trim() ||
+      generateSkuFromName(newName.trim(), newCategory.trim(), existingSkus);
 
     setSubmitting(true);
     try {
@@ -294,8 +381,12 @@ export function CardapioView() {
         price: newPrice.trim(),
         category: newCategory.trim(),
         description: newDescription.trim() || null,
-        image_url: newImageUrl.trim() || DEFAULT_EMPANADA_IMAGE,
+        image_url:
+          newImageUrl.trim() || DEFAULT_PRODUCT_PLACEHOLDER_IMAGE,
         is_available: newAvailable,
+        sku: resolvedSku,
+        aliases: parseAliasesInput(newAliasesText),
+        combo_flavors_count: comboCount,
       };
 
       if (editingItem) {
@@ -304,34 +395,36 @@ export function CardapioView() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         });
-
         const body = await res.json().catch(() => ({}));
-        const updatedItem = body.item || {
-          id: editingItem.id,
-          ...payload,
-          price: parseFloat(String(payload.price).replace(',', '.')) || 0,
-        };
+        if (!res.ok) {
+          throw new Error(body.error || 'Falha ao atualizar item.');
+        }
 
-        updateItemsAndStorage((prev) =>
-          prev.map((i) => (i.id === editingItem.id ? { ...i, ...updatedItem } : i))
+        const updatedItem = body.item;
+        setItems((prev) =>
+          prev.map((i) =>
+            i.id === editingItem.id ? { ...i, ...updatedItem } : i
+          )
         );
-        toast.success(`Item "${updatedItem.name}" atualizado com sucesso!`);
+        toast.success(
+          `Item "${updatedItem.name}" atualizado em todos os canais!`
+        );
       } else {
         const res = await fetch('/api/menu', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         });
-
         const body = await res.json().catch(() => ({}));
-        const newItem = body.item || {
-          id: `item-${Date.now()}`,
-          ...payload,
-          price: parseFloat(String(payload.price).replace(',', '.')) || 0,
-        };
+        if (!res.ok) {
+          throw new Error(body.error || 'Falha ao cadastrar item.');
+        }
 
-        updateItemsAndStorage((prev) => [...prev, newItem]);
-        toast.success(`Item "${newItem.name}" adicionado com sucesso!`);
+        const createdItem = body.item;
+        setItems((prev) => [...prev, createdItem]);
+        toast.success(
+          `Item "${createdItem.name}" cadastrado e publicado nos canais!`
+        );
       }
 
       setDialogOpen(false);
@@ -344,24 +437,30 @@ export function CardapioView() {
     }
   }
 
-  // Delete Item handler
   async function handleDeleteItem() {
     if (!itemToDelete) return;
     setDeleting(true);
     const id = itemToDelete.id;
     const name = itemToDelete.name;
+    const previousItems = items;
 
-    // Optimistic removal from state & localStorage
-    updateItemsAndStorage((prev) => prev.filter((i) => i.id !== id));
+    setItems((prev) => prev.filter((i) => i.id !== id));
 
     try {
-      await fetch(`/api/menu/${id}`, {
+      const res = await fetch(`/api/menu/${id}`, {
         method: 'DELETE',
       });
-      toast.success(`Item "${name}" excluído com sucesso!`);
+      if (!res.ok) {
+        throw new Error('Falha ao remover item.');
+      }
+      toast.success(
+        `Item "${name}" removido do cardápio, do Site e do Catálogo Meta!`
+      );
     } catch (err) {
-      console.warn('[CardapioView] delete warning:', err);
-      toast.success(`Item "${name}" excluído com sucesso!`);
+      setItems(previousItems);
+      toast.error(
+        err instanceof Error ? err.message : 'Erro ao excluir item.'
+      );
     } finally {
       setDeleting(false);
       setDeleteConfirmOpen(false);
@@ -370,7 +469,38 @@ export function CardapioView() {
     }
   }
 
-  // Clipboard & Sharing helpers
+  async function handleSyncAllMeta() {
+    setMetaSyncing(true);
+    try {
+      const res = await fetch('/api/menu/sync-meta', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          catalogId: metaCatalogId.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (data.synced) {
+        if (data.catalogId) setMetaCatalogId(data.catalogId);
+        setMetaStatusReason('ok');
+        toast.success(
+          `Catálogo Meta sincronizado com sucesso (${data.itemCount} produtos enviados)!`
+        );
+        void fetchMenu();
+      } else {
+        toast.warning(
+          data.error ||
+            'Sincronização via API pendente. Você também pode usar a URL de Feed CSV automático no Gerenciador de Comércio da Meta.'
+        );
+      }
+    } catch {
+      toast.error('Erro de conexão ao sincronizar com a Meta.');
+    } finally {
+      setMetaSyncing(false);
+    }
+  }
+
   async function copyToClipboard(text: string, successMsg: string) {
     try {
       await navigator.clipboard.writeText(text);
@@ -380,6 +510,29 @@ export function CardapioView() {
     } catch {
       toast.error('Não foi possível copiar. Copie manualmente.');
     }
+  }
+
+  function handleCopyMetaFeedUrl() {
+    const origin =
+      typeof window !== 'undefined'
+        ? window.location.origin
+        : 'https://wacrm-eta-ten.vercel.app';
+    const query = accountId ? `?account_id=${accountId}` : '';
+    const feedUrl = `${origin}/api/public/meta-catalog.csv${query}`;
+    void copyToClipboard(
+      feedUrl,
+      'URL do Feed CSV da Meta copiada! Cole em Fonte de Dados (Lista Agendada) no Meta Commerce Manager.'
+    );
+  }
+
+  function handleCopyPublicApiUrl() {
+    const origin =
+      typeof window !== 'undefined'
+        ? window.location.origin
+        : 'https://wacrm-eta-ten.vercel.app';
+    const query = accountId ? `?account_id=${accountId}` : '';
+    const apiUrl = `${origin}/api/public/cardapio${query}`;
+    void copyToClipboard(apiUrl, 'URL pública do cardápio (JSON) copiada!');
   }
 
   function handleCopyMenu() {
@@ -415,9 +568,12 @@ export function CardapioView() {
       {/* Cabeçalho */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-foreground text-2xl font-bold">Cardápio</h1>
+          <h1 className="text-foreground text-2xl font-bold">
+            Cardápio Unificado
+          </h1>
           <p className="text-muted-foreground mt-1 text-sm">
-            Gerencie sabores, preços, imagens e ative/pause itens esgotados em tempo real.
+            Fonte única da verdade: alterações aqui atualizam automaticamente o
+            Robô/IA do WhatsApp, o Site e o Catálogo da Meta.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -444,6 +600,89 @@ export function CardapioView() {
         </div>
       </div>
 
+      {/* Painel de Sincronização Omnichannel (WhatsApp + Site + Meta) */}
+      <Card className="border-primary/20 bg-muted/20">
+        <CardContent className="p-4">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="secondary" className="gap-1">
+                  <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+                  WhatsApp & IA: Tempo real
+                </Badge>
+                <Badge variant="secondary" className="gap-1">
+                  <Globe className="h-3 w-3 text-blue-600" />
+                  Site laempanadas.com.br: Automático
+                </Badge>
+                <Badge
+                  variant={metaCatalogId ? 'secondary' : 'outline'}
+                  className="gap-1"
+                >
+                  <RefreshCw className="h-3 w-3 text-primary" />
+                  {metaCatalogId
+                    ? `Catálogo Meta: ${metaCatalogName || metaCatalogId}`
+                    : metaStatusReason === 'no_whatsapp_config'
+                      ? 'Catálogo Meta: Conecte WABA ou use Feed CSV'
+                      : 'Catálogo Meta: Informe ID ou use Feed CSV'}
+                </Badge>
+              </div>
+              <p className="text-muted-foreground text-xs">
+                Pausou ou editou um produto abaixo? O site bloqueia o item como{' '}
+                <strong>Esgotado hoje</strong>, o robô sugere outros sabores e a
+                Meta atualiza o estoque.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                placeholder="ID Catálogo Meta (opcional)"
+                value={metaCatalogId}
+                onChange={(e) => setMetaCatalogId(e.target.value)}
+                className="h-8 w-48 text-xs bg-background"
+                aria-label="ID do Catálogo da Meta"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 gap-1.5 text-xs"
+                onClick={() => void handleSyncAllMeta()}
+                disabled={metaSyncing || items.length === 0}
+              >
+                {metaSyncing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                Sincronizar Meta
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-8 gap-1.5 text-xs"
+                onClick={handleCopyMetaFeedUrl}
+                title="Copiar link CSV para Lista de Dados Agendada no Meta Commerce Manager"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                Feed CSV Meta
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-8 gap-1.5 text-xs"
+                onClick={handleCopyPublicApiUrl}
+                title="Copiar URL do JSON público consumido pelo site"
+              >
+                <Globe className="h-3.5 w-3.5" />
+                JSON Site
+              </Button>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
       {/* Loading state */}
       {loading ? (
         <div className="flex flex-col items-center justify-center py-16 text-muted-foreground">
@@ -457,7 +696,7 @@ export function CardapioView() {
           <Button
             variant="outline"
             size="sm"
-            onClick={fetchMenu}
+            onClick={() => void fetchMenu()}
             className="ml-auto"
           >
             Tentar novamente
@@ -508,7 +747,10 @@ export function CardapioView() {
                 <CardContent className="flex-1 p-0">
                   <ul className="divide-border divide-y">
                     {group.items.map((item) => {
-                      const itemImage = item.image_url || DEFAULT_EMPANADA_IMAGE;
+                      const itemImage =
+                        item.image_url ||
+                        DEFAULT_PRODUCT_PLACEHOLDER_IMAGE ||
+                        DEFAULT_EMPANADA_IMAGE;
                       return (
                         <li
                           key={item.id}
@@ -529,7 +771,8 @@ export function CardapioView() {
                                 alt={item.name}
                                 className="w-full h-full object-cover"
                                 onError={(e) => {
-                                  (e.target as HTMLImageElement).src = DEFAULT_EMPANADA_IMAGE;
+                                  (e.target as HTMLImageElement).src =
+                                    DEFAULT_EMPANADA_IMAGE;
                                 }}
                               />
                             </div>
@@ -550,16 +793,54 @@ export function CardapioView() {
                                   {item.description}
                                 </p>
                               ) : null}
-                              <div className="mt-1 flex items-center gap-2">
+                              <div className="mt-1 flex flex-wrap items-center gap-1.5">
                                 <span className="text-primary font-semibold text-xs">
                                   {formatBRL(item.price)}
                                 </span>
                                 <Badge
-                                  variant={item.is_available ? 'secondary' : 'destructive'}
+                                  variant={
+                                    item.is_available
+                                      ? 'secondary'
+                                      : 'destructive'
+                                  }
                                   className="text-[10px] px-1.5 py-0 h-4"
                                 >
                                   {item.is_available ? 'Disponível' : 'Pausado'}
                                 </Badge>
+                                {(item.combo_flavors_count ?? 0) > 0 ? (
+                                  <Badge
+                                    variant="outline"
+                                    className="text-[10px] px-1.5 py-0 h-4"
+                                  >
+                                    {item.combo_flavors_count} sabores
+                                  </Badge>
+                                ) : null}
+                                {item.sku ? (
+                                  <span
+                                    className="text-[10px] font-mono text-muted-foreground/80 truncate max-w-[140px]"
+                                    title={`SKU Site/Meta: ${item.sku}`}
+                                  >
+                                    #{item.sku}
+                                  </span>
+                                ) : null}
+                                {item.meta_sync_status === 'synced' ? (
+                                  <span
+                                    className="text-[10px] text-emerald-600 font-medium"
+                                    title="Sincronizado com o Catálogo da Meta"
+                                  >
+                                    • Meta OK
+                                  </span>
+                                ) : item.meta_sync_status === 'error' ? (
+                                  <span
+                                    className="text-[10px] text-amber-600 font-medium"
+                                    title={
+                                      item.meta_last_error ||
+                                      'Falha ao sincronizar com Meta'
+                                    }
+                                  >
+                                    • Meta pendente
+                                  </span>
+                                ) : null}
                               </div>
                             </div>
                           </div>
@@ -617,12 +898,14 @@ export function CardapioView() {
           <form onSubmit={handleSaveItem}>
             <DialogHeader>
               <DialogTitle>
-                {editingItem ? 'Editar Item do Cardápio' : 'Novo Item do Cardápio'}
+                {editingItem
+                  ? 'Editar Item do Cardápio'
+                  : 'Novo Item do Cardápio'}
               </DialogTitle>
               <DialogDescription>
                 {editingItem
-                  ? 'Atualize os dados do item do cardápio.'
-                  : 'Cadastre um novo sabor, preço, categoria e imagem para o cardápio.'}
+                  ? 'A atualização reflete automaticamente no WhatsApp, no Site e no Catálogo da Meta.'
+                  : 'Cadastre o novo produto uma única vez — o CRM publica no WhatsApp, no Site e na Meta.'}
               </DialogDescription>
             </DialogHeader>
 
@@ -632,41 +915,46 @@ export function CardapioView() {
                 <Label htmlFor="item-name">Nome / Sabor *</Label>
                 <Input
                   id="item-name"
-                  placeholder="Ex: Empanada Romeu e Julieta"
+                  placeholder="Ex: Empanada de Costela Desfiada"
                   value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
+                  onChange={(e) => handleNameChange(e.target.value)}
                   required
                 />
               </div>
 
-              {/* Categoria (Select) */}
-              <div className="space-y-1.5">
-                <Label htmlFor="item-category">Categoria *</Label>
-                <select
-                  id="item-category"
-                  value={newCategory}
-                  onChange={(e) => setNewCategory(e.target.value)}
-                  className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-                  required
-                >
-                  {CATEGORY_OPTIONS.map((cat) => (
-                    <option key={cat} value={cat} className="bg-background text-foreground">
-                      {cat}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {/* Categoria e Preço lado a lado */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="item-category">Categoria *</Label>
+                  <select
+                    id="item-category"
+                    value={newCategory}
+                    onChange={(e) => handleCategoryChange(e.target.value)}
+                    className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    required
+                  >
+                    {CATEGORY_OPTIONS.map((cat) => (
+                      <option
+                        key={cat}
+                        value={cat}
+                        className="bg-background text-foreground"
+                      >
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-              {/* Preço (R$) */}
-              <div className="space-y-1.5">
-                <Label htmlFor="item-price">Preço (R$) *</Label>
-                <Input
-                  id="item-price"
-                  placeholder="8,50"
-                  value={newPrice}
-                  onChange={(e) => setNewPrice(e.target.value)}
-                  required
-                />
+                <div className="space-y-1.5">
+                  <Label htmlFor="item-price">Preço (R$) *</Label>
+                  <Input
+                    id="item-price"
+                    placeholder="14,00"
+                    value={newPrice}
+                    onChange={(e) => setNewPrice(e.target.value)}
+                    required
+                  />
+                </div>
               </div>
 
               {/* Descrição */}
@@ -674,26 +962,86 @@ export function CardapioView() {
                 <Label htmlFor="item-description">Descrição</Label>
                 <Input
                   id="item-description"
-                  placeholder="Ex: Massa recheada com goiabada cascão e muçarela"
+                  placeholder="Ex: Costela bovina assada lentamente com queijo muçarela"
                   value={newDescription}
                   onChange={(e) => setNewDescription(e.target.value)}
                 />
               </div>
 
-              {/* Imagem do Produto (Upload local ou URL) */}
+              {/* Apelidos / Sinônimos para o Robô do WhatsApp */}
+              <div className="space-y-1.5">
+                <Label htmlFor="item-aliases">
+                  Apelidos no WhatsApp (separados por vírgula)
+                </Label>
+                <Input
+                  id="item-aliases"
+                  placeholder="Ex: costela, costela desfiada, costela com queijo"
+                  value={newAliasesText}
+                  onChange={(e) => setNewAliasesText(e.target.value)}
+                />
+                <p className="text-muted-foreground text-[11px]">
+                  Palavras curtas que os clientes digitam no WhatsApp para o
+                  robô reconhecer este sabor automaticamente.
+                </p>
+              </div>
+
+              {/* Sabores de Combo + SKU */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="item-combo-count">
+                    Sabores a escolher (Combo)
+                  </Label>
+                  <Input
+                    id="item-combo-count"
+                    type="number"
+                    min={0}
+                    max={30}
+                    value={newComboFlavorsCount}
+                    onChange={(e) => setNewComboFlavorsCount(e.target.value)}
+                  />
+                  <p className="text-muted-foreground text-[11px]">
+                    0 para item avulso; 4 ou 8 para abrir seletor de sabores no
+                    Site e no WhatsApp.
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="item-sku">Código SKU (Site / Meta)</Label>
+                  <Input
+                    id="item-sku"
+                    placeholder="emp_costela"
+                    value={newSku}
+                    onChange={(e) => {
+                      setNewSku(e.target.value);
+                      setSkuManuallyEdited(true);
+                    }}
+                    className="font-mono text-xs"
+                  />
+                  <p className="text-muted-foreground text-[11px]">
+                    Gerado automaticamente. Conecta o produto ao Site e à Meta.
+                  </p>
+                </div>
+              </div>
+
+              {/* Imagem do Produto (Upload Supabase Storage ou URL) */}
               <div className="space-y-2">
-                <Label>Imagem do Produto</Label>
+                <Label>Foto do Produto</Label>
                 <div className="flex items-center gap-4">
                   <div className="relative w-16 h-16 rounded-lg border border-border overflow-hidden bg-muted flex items-center justify-center shrink-0 shadow-xs">
                     <Image
                       unoptimized
                       width={64}
                       height={64}
-                      src={imagePreview || DEFAULT_EMPANADA_IMAGE}
+                      src={
+                        imagePreview ||
+                        DEFAULT_PRODUCT_PLACEHOLDER_IMAGE ||
+                        DEFAULT_EMPANADA_IMAGE
+                      }
                       alt="Preview"
                       className="w-full h-full object-cover"
                       onError={(e) => {
-                        (e.target as HTMLImageElement).src = DEFAULT_EMPANADA_IMAGE;
+                        (e.target as HTMLImageElement).src =
+                          DEFAULT_EMPANADA_IMAGE;
                       }}
                     />
                   </div>
@@ -704,17 +1052,24 @@ export function CardapioView() {
                         variant="outline"
                         size="sm"
                         className="relative gap-1.5 text-xs h-8"
-                        onClick={() => document.getElementById('image-file-input')?.click()}
+                        disabled={uploadingImage}
+                        onClick={() =>
+                          document.getElementById('image-file-input')?.click()
+                        }
                       >
-                        <Upload className="h-3.5 w-3.5" />
-                        Enviar arquivo
+                        {uploadingImage ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="h-3.5 w-3.5" />
+                        )}
+                        {uploadingImage ? 'Enviando foto...' : 'Enviar foto'}
                       </Button>
                       <input
                         id="image-file-input"
                         type="file"
-                        accept="image/*"
+                        accept="image/png,image/jpeg,image/webp,image/avif"
                         className="hidden"
-                        onChange={handleFileChange}
+                        onChange={(e) => void handleFileChange(e)}
                       />
                       {newImageUrl && (
                         <Button
@@ -732,8 +1087,8 @@ export function CardapioView() {
                       )}
                     </div>
                     <Input
-                      placeholder="Ou insira a URL da imagem..."
-                      value={newImageUrl.startsWith('data:') ? '(Arquivo local carregado)' : newImageUrl}
+                      placeholder="Ou cole a URL https:// da foto..."
+                      value={newImageUrl}
                       onChange={(e) => {
                         const val = e.target.value;
                         setNewImageUrl(val);
@@ -772,24 +1127,28 @@ export function CardapioView() {
                   <Trash2 className="h-4 w-4" />
                   Excluir Item
                 </Button>
-              ) : <div />}
+              ) : (
+                <div />
+              )}
               <div className="flex items-center gap-2">
                 <Button
                   type="button"
                   variant="outline"
                   onClick={() => setDialogOpen(false)}
-                  disabled={submitting}
+                  disabled={submitting || uploadingImage}
                 >
                   Cancelar
                 </Button>
-                <Button type="submit" disabled={submitting}>
+                <Button type="submit" disabled={submitting || uploadingImage}>
                   {submitting ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin mr-2" />
                       Salvando...
                     </>
+                  ) : editingItem ? (
+                    'Salvar Alterações'
                   ) : (
-                    editingItem ? 'Salvar Alterações' : 'Cadastrar Item'
+                    'Cadastrar Item'
                   )}
                 </Button>
               </div>
@@ -806,7 +1165,11 @@ export function CardapioView() {
             <DialogDescription className="space-y-1">
               <span>Tem certeza que deseja excluir </span>
               <strong className="text-foreground">{itemToDelete?.name}</strong>
-              <span>? Esta ação removerá o item do cardápio.</span>
+              <span>
+                ? Ele será removido imediatamente do Robô/IA, do Site e do
+                Catálogo da Meta (preservando o histórico contábil de pedidos
+                antigos).
+              </span>
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2 sm:gap-0">

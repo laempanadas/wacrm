@@ -1091,6 +1091,7 @@ export function MessageThread({
         contact={contact}
         messages={messages}
         onSend={handleSend}
+        onSentMessage={onNewMessage}
         onSendMedia={handleSendMedia}
         onOpenTemplates={handleOpenTemplates}
         replyTo={replyTo}

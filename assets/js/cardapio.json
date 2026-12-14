@@ -40,7 +40,7 @@
       "categoriaId": "salgada"
     },
     {
-      "id": "emp_hamburguer",
+      "id": "emp_carne",
       "nome": "Empanada de Carne com Ovos",
       "descricao": "Tradicional recheio de carne bovina moída com ovos cozidos picados.",
       "preco": 14.0,
@@ -75,6 +75,14 @@
       "id": "emp_Bacon Cheeseburger",
       "nome": "Empanada Bacon Cheeseburger",
       "descricao": "Hambúrguer bovino, queijo derretido e pedaços crocantes de bacon frito.",
+      "preco": 14.0,
+      "imagem": "assets/js/img/CHEESBACON.webp",
+      "categoriaId": "salgada"
+    },
+    {
+      "id": "emp_hamburguer",
+      "nome": "Empanada Hamburguer",
+      "descricao": "Hambúrguer bovino artesanal com queijo cheddar derretido e bacon.",
       "preco": 14.0,
       "imagem": "assets/js/img/CHEESBACON.webp",
       "categoriaId": "salgada"

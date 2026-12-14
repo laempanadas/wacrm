@@ -1,6 +1,7 @@
 import type { ProductCatalogEntry } from '@/lib/orders/text-order-parser';
 import type { Item } from '@/lib/orders/create-order-with-mercado-pago';
 import { productNameFromCardapio } from '@/lib/cardapio/product-names';
+import { findOfficialCatalogMetadata } from '@/lib/cardapio/unified-catalog';
 
 interface CatalogLine {
   retailer_id: string;
@@ -22,19 +23,33 @@ export function groundCatalogOrder(
     // A UUID is an authoritative identifier: never repair a wrong UUID by name.
     const normalize = (value: string) =>
       value.trim().toLocaleLowerCase('pt-BR');
-    const resolvedCardapioName = productNameFromCardapio(line.retailer_id);
+    const officialBySku = findOfficialCatalogMetadata(null, line.retailer_id);
+    const resolvedCardapioName =
+      officialBySku?.name ?? productNameFromCardapio(line.retailer_id);
     const name = normalize(
       line.name ?? resolvedCardapioName ?? line.retailer_id
     );
     const skuNorm = normalize(line.retailer_id).replace(/\s+/g, '');
-    const matches = catalog.filter((entry) =>
-      uuid.test(line.retailer_id)
-        ? entry.id === line.retailer_id
-        : normalize(entry.id).replace(/\s+/g, '') === skuNorm ||
-          [entry.nome, ...entry.aliases].some(
-            (alias) => normalize(alias) === name
-          )
-    );
+    const matches = catalog.filter((entry) => {
+      if (uuid.test(line.retailer_id)) {
+        return entry.id === line.retailer_id;
+      }
+      const entrySkuNorm = entry.sku
+        ? normalize(entry.sku).replace(/\s+/g, '')
+        : '';
+      const officialEntrySkuNorm =
+        findOfficialCatalogMetadata(entry.nome)?.sku
+          ?.toLocaleLowerCase('pt-BR')
+          .replace(/\s+/g, '') ?? '';
+      return (
+        normalize(entry.id).replace(/\s+/g, '') === skuNorm ||
+        (entrySkuNorm !== '' && entrySkuNorm === skuNorm) ||
+        (officialEntrySkuNorm !== '' && officialEntrySkuNorm === skuNorm) ||
+        [entry.nome, ...entry.aliases].some(
+          (alias) => normalize(alias) === name
+        )
+      );
+    });
     if (
       matches.length !== 1 ||
       !Number.isSafeInteger(line.quantity) ||

@@ -101,7 +101,7 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       {
-        source: '/api/:path*',
+        source: '/api/:path((?!public/).*)',
         headers: [{ key: 'Cache-Control', value: 'no-store' }],
       },
       {

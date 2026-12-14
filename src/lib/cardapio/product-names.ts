@@ -1,16 +1,11 @@
 /**
- * Nomes dos produtos do catálogo da Meta a partir do cardápio do site.
- *
- * Pedidos do catálogo chegam só com o `product_retailer_id` (ex.:
- * "beb_coca_2l"). O `assets/js/cardapio.json` — a mesma fonte das
- * páginas de produto — usa esses ids, então resolvemos o nome aqui sem
- * depender de uma chamada à Graph API.
+ * Nomes dos produtos do catálogo da Meta e do site a partir do catálogo unificado
+ * e de `assets/js/cardapio.json`.
  */
 
 import cardapio from '../../../assets/js/cardapio.json';
+import { findOfficialCatalogMetadata } from './unified-catalog';
 
-// Ids no catálogo às vezes têm espaço extra ou caixa diferente
-// ("emp_ Frango com Espinafre e Cheddar"); compara normalizado.
 const normalize = (id: string) => id.toLowerCase().replace(/\s+/g, '');
 
 const NAMES = new Map<string, string>(
@@ -23,5 +18,9 @@ const NAMES = new Map<string, string>(
 export function productNameFromCardapio(
   retailerId: string
 ): string | undefined {
-  return NAMES.get(normalize(retailerId));
+  if (!retailerId) return undefined;
+  return (
+    findOfficialCatalogMetadata(null, retailerId)?.name ??
+    NAMES.get(normalize(retailerId))
+  );
 }

@@ -121,7 +121,7 @@ function normalizeText(text: string): string {
 
 const LEGACY_INTERNAL_CODE_NAMES: Record<string, string> = {
   emp_carne: 'Empanada de Carne com Ovos',
-  emp_hamburguer: 'Empanada de Carne com Ovos',
+  emp_hamburguer: 'Empanada Hamburguer',
   emp_frango: 'Empanada de Frango com Espinafre e Cheddar',
   emp_calabresa: 'Empanada de Calabresa com Cream Cheese',
   empcalabresa: 'Empanada de Calabresa com Cream Cheese',

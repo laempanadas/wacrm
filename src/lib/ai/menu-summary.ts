@@ -24,7 +24,7 @@ export async function loadStructuredCatalogForAi(
   try {
     const res = await db
       .from('menu_items')
-      .select('id, name, price, is_available')
+      .select('*')
       .eq('account_id', accountId);
     const raw = (res as { data?: unknown } | null)?.data;
     if (!Array.isArray(raw) || raw.length === 0) return null;
@@ -34,12 +34,14 @@ export async function loadStructuredCatalogForAi(
       name?: unknown;
       price?: unknown;
       is_available?: unknown;
+      archived_at?: unknown;
     }>;
 
     const available: Array<{ id: string; name: string; price: number }> = [];
     const unavailable: Array<{ id: string; name: string; price: number }> = [];
 
     for (const r of rows) {
+      if (r.archived_at) continue;
       if (typeof r.name !== 'string') continue;
       const price = Number(r.price);
       const id = typeof r.id === 'string' ? r.id : r.name;

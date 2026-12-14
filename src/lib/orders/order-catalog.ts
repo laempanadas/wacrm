@@ -4,17 +4,22 @@ import {
   type ProductCatalogEntry,
 } from './text-order-parser';
 
-interface CatalogRow {
+export interface CatalogRow {
   id: string;
+  sku?: string | null;
   name: string;
   price: number | string;
   is_available: boolean;
+  aliases?: readonly string[] | null;
+  combo_flavors_count?: number | string | null;
+  archived_at?: string | null;
 }
 
 export function catalogEntries(rows: CatalogRow[]): ProductCatalogEntry[] {
-  const all = rows.map((row) => ({
+  const activeRows = rows.filter((row) => !row.archived_at);
+  const all = activeRows.map((row) => ({
     row,
-    aliases: aliasesForCatalogName(row.name),
+    aliases: aliasesForCatalogName(row.name, row.aliases),
   }));
   const owners = new Map<string, Set<string>>();
   for (const entry of all)
@@ -30,12 +35,20 @@ export function catalogEntries(rows: CatalogRow[]): ProductCatalogEntry[] {
         Number.isFinite(Number(row.price)) &&
         Number(row.price) > 0
     )
-    .map(({ row, aliases }) => ({
-      id: row.id,
-      nome: row.name,
-      preco: Number(row.price),
-      aliases: aliases.filter((alias) => owners.get(alias)?.size === 1),
-    }));
+    .map(({ row, aliases }) => {
+      const sku = typeof row.sku === 'string' && row.sku.trim() ? row.sku.trim() : undefined;
+      const comboCount = Number(row.combo_flavors_count);
+      return {
+        id: row.id,
+        ...(sku ? { sku } : {}),
+        nome: row.name,
+        preco: Number(row.price),
+        aliases: aliases.filter((alias) => owners.get(alias)?.size === 1),
+        ...(Number.isInteger(comboCount) && comboCount > 0
+          ? { comboFlavorsCount: comboCount }
+          : {}),
+      };
+    });
 }
 
 export async function loadOrderCatalog(
@@ -44,7 +57,7 @@ export async function loadOrderCatalog(
 ): Promise<ProductCatalogEntry[]> {
   const { data, error } = await db
     .from('menu_items')
-    .select('id, name, price, is_available')
+    .select('*')
     .eq('account_id', accountId);
   if (error)
     throw new Error(`Não foi possível validar o catálogo: ${error.message}`);

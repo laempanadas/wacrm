@@ -40,7 +40,7 @@ describe('text-order-parser', () => {
       expect(result.hasItems).toBe(true);
       expect(result.items.length).toBe(3);
 
-      const carne = result.items.find((i) => i.id === 'emp_hamburguer');
+      const carne = result.items.find((i) => i.id === 'emp_carne');
       expect(carne).toBeDefined();
       expect(carne?.quantity).toBe(2);
       expect(carne?.unitPrice).toBe(14.0);
@@ -65,7 +65,7 @@ describe('text-order-parser', () => {
       expect(result.hasItems).toBe(true);
       expect(result.items.length).toBe(2);
 
-      const carne = result.items.find((i) => i.id === 'emp_hamburguer');
+      const carne = result.items.find((i) => i.id === 'emp_carne');
       expect(carne?.quantity).toBe(2);
 
       const queijo = result.items.find((i) => i.id === 'emp_queijo_tomate');
@@ -93,7 +93,7 @@ describe('text-order-parser', () => {
     it('parses numbers in words: "quero duas de carne e uma de queijo"', () => {
       const result = parseTextOrder('quero duas de carne e uma de queijo');
       expect(result.hasItems).toBe(true);
-      const carne = result.items.find((i) => i.id === 'emp_hamburguer');
+      const carne = result.items.find((i) => i.id === 'emp_carne');
       expect(carne?.quantity).toBe(2);
 
       const queijo = result.items.find((i) => i.id === 'emp_queijo_tomate');

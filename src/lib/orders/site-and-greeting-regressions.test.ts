@@ -137,10 +137,10 @@ _Por favor, confirme meu pedido para iniciarmos o preparo!_ ✨`;
 
   it('handles Felipe Patricio real Dec 6 flow: opening + "Queria um combo de 4 empanadas" + paused flavor recovery + apt/torre/CEP address + structured closing payment', () => {
     const availableCatalog = fullCatalog().filter(
-      (item) => item.id !== 'emp_hamburguer'
+      (item) => item.id !== 'emp_carne'
     );
     const unavailableCatalog = fullCatalog().filter(
-      (item) => item.id === 'emp_hamburguer'
+      (item) => item.id === 'emp_carne'
     );
 
     // 1. Opening question ("Olá, quero fazer um pedido na La Empanadas, vocês estão abertos agora?")

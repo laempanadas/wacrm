@@ -53,8 +53,15 @@ export const orderLineKey = (item: ParsedOrderItem) =>
   `${item.id}:${normalized(item.notes || '')}`;
 
 export function comboRequiredFlavorsPerUnit(
-  item: Pick<ParsedOrderItem, 'id' | 'title'>
+  item: Pick<ParsedOrderItem, 'id' | 'title' | 'comboFlavorsCount'>
 ): number {
+  if (
+    typeof item.comboFlavorsCount === 'number' &&
+    Number.isInteger(item.comboFlavorsCount) &&
+    item.comboFlavorsCount > 0
+  ) {
+    return item.comboFlavorsCount;
+  }
   const titleNorm = normalized(item.title);
   if (
     item.id === 'combo_familia' ||
@@ -97,7 +104,7 @@ export function missingComboFlavorsCount(
 }
 
 function isIndividualEmpanadaItem(
-  item: Pick<ParsedOrderItem, 'id' | 'title'>
+  item: Pick<ParsedOrderItem, 'id' | 'title' | 'comboFlavorsCount'>
 ): boolean {
   return (
     comboRequiredFlavorsPerUnit(item) === 0 &&
@@ -261,9 +268,10 @@ export function advanceOrderDraft(
   unavailableCatalog: ProductCatalogEntry[] = []
 ): DraftTransition {
   const input = normalized(text);
-  const confirms = /^(?:confirmo(?: o pedido)?|confirmar pedido|sim)$/.test(
-    input
-  );
+  const confirms =
+    /^(?:confirmo(?: o pedido)?|confirmar(?: o)? pedido|confirmado|pedido confirmado|pode confirmar|sim)[.!?]*$/.test(
+      input
+    );
   if (previous.stage === 'payment_created')
     return {
       draft: previous,
@@ -704,7 +712,44 @@ export function advanceOrderDraft(
         }
         draft.items = [...clonedCombos, ...otherItemsInTurn];
       } else {
-        draft.items = parsed.items;
+        // Sequential absorption when loose empanadas appear before a configured combo
+        // (e.g. Site order or Gabriela's "1 queijo, 1 escarola, 1 combo 4 sendo 3 carne e 1 calabresa")
+        const sequentialItems: ParsedOrderItem[] = [];
+        let cursor = 0;
+        let absorbedAnySequentially = false;
+        while (cursor < parsed.items.length) {
+          const current = parsed.items[cursor];
+          const needed =
+            comboRequiredFlavorsPerUnit(current) * current.quantity -
+            chosenComboFlavorsCount(current.notes);
+          if (needed > 0) {
+            let lookahead = cursor + 1;
+            let acc = 0;
+            const absorbed: ParsedOrderItem[] = [];
+            while (
+              lookahead < parsed.items.length &&
+              isIndividualEmpanadaItem(parsed.items[lookahead]) &&
+              acc < needed
+            ) {
+              const candidate = parsed.items[lookahead];
+              if (acc + candidate.quantity > needed) break;
+              absorbed.push({ ...candidate });
+              acc += candidate.quantity;
+              lookahead += 1;
+            }
+            if (acc === needed && absorbed.length > 0) {
+              const clonedCombo = { ...current };
+              appendComboFlavorSelections(clonedCombo, absorbed);
+              sequentialItems.push(clonedCombo);
+              cursor = lookahead;
+              absorbedAnySequentially = true;
+              continue;
+            }
+          }
+          sequentialItems.push(current);
+          cursor += 1;
+        }
+        draft.items = absorbedAnySequentially ? sequentialItems : parsed.items;
       }
     } else if (editLine) {
       const index = Number(editLine[1]) - 1;

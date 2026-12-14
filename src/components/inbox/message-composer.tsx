@@ -91,6 +91,7 @@ interface MessageComposerProps {
   conversationId: string;
   sessionExpired: boolean;
   onSend: (text: string, replyToId?: string) => void;
+  onSentMessage?: (message: Message) => void;
   onSendMedia: (payload: SendMediaPayload) => void;
   onOpenTemplates: () => void;
   replyTo?: ReplyDraft | null;
@@ -114,6 +115,7 @@ export function MessageComposer({
   conversationId,
   sessionExpired,
   onSend,
+  onSentMessage,
   onSendMedia,
   onOpenTemplates,
   replyTo,
@@ -626,6 +628,7 @@ export function MessageComposer({
             contact={contact}
             messages={messages}
             onSend={(msg) => onSend(msg)}
+            onSentMessage={onSentMessage}
             disabled={inputsDisabled || busy}
             readOnly={readOnly}
           />

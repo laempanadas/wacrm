@@ -55,6 +55,7 @@ export function OrderConfirmationBanner({
   const isCustomerConfirmed = draft.stage === 'awaiting_restaurant';
   const isRetirada = draft.deliveryKind === 'retirada';
   const hasAddress = isRetirada || Boolean(draft.deliveryAddress?.trim());
+  const hasUnresolved = (draft.unresolved?.length ?? 0) > 0;
   const totalFormatted = `R$ ${Number(draft.total || 0).toFixed(2).replace('.', ',')}`;
 
   async function handleConfirmAndCharge(
@@ -174,7 +175,12 @@ export function OrderConfirmationBanner({
           <Button
             type="button"
             size="sm"
-            disabled={submitting || sessionExpired || !hasAddress}
+            disabled={submitting || sessionExpired || !hasAddress || hasUnresolved}
+            title={
+              hasUnresolved
+                ? 'Resolva os itens não confirmados antes de enviar o pagamento deste rascunho'
+                : undefined
+            }
             onClick={() => void handleConfirmAndCharge('online_payment')}
             className="h-8 bg-emerald-600 text-xs font-semibold text-white hover:bg-emerald-700"
           >

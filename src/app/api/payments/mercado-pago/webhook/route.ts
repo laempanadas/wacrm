@@ -35,6 +35,19 @@ function supabaseAdmin(): SupabaseClient {
 
 const formatBRL = (v: number) => `R$ ${v.toFixed(2).replace('.', ',')}`;
 
+function sanitizeDeliveryAddress(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw.replace(/^[*_\s]+|[*_\s]+$/g, '').trim();
+  if (!cleaned) return null;
+  if (/^(?:frete\s+)?gr[aá]tis$/i.test(cleaned)) return null;
+  return cleaned;
+}
+
+function isGenericOrderPlaceholderSummary(summary?: string): boolean {
+  if (!summary) return true;
+  return /^(?:\d+x\s+)?pedido\s+la\s+empanadas$/i.test(summary.trim());
+}
+
 /**
  * Confirma o pagamento ao cliente. Texto livre primeiro (o cliente acabou
  * de conversar com o bot, então a janela de 24h está aberta) e registrado
@@ -54,8 +67,9 @@ async function notifyCustomer(order: {
     '',
     `Recebemos ${formatBRL(order.amount)}. Seu pedido já foi para a cozinha 🔥`,
   ];
-  if (order.delivery_address?.trim()) {
-    lines.push('', `🛵 Entrega em: _${order.delivery_address.trim()}_`);
+  const cleanAddress = sanitizeDeliveryAddress(order.delivery_address);
+  if (cleanAddress) {
+    lines.push('', `🛵 Entrega em: _${cleanAddress}_`);
   }
   lines.push('', 'Obrigado pela preferência! 🥟');
 
@@ -468,11 +482,14 @@ export async function POST(req: NextRequest) {
         itensPedido = formatOrderSummary(order.items) || undefined;
       }
 
+      const cleanWebhookAddress = sanitizeDeliveryAddress(order.delivery_address);
       await saveContactOrderFields(db, order.account_id, order.contact_id, {
         formaPagamento: 'Mercado Pago',
-        enderecoCompleto: order.delivery_address ?? undefined,
+        enderecoCompleto: cleanWebhookAddress ?? undefined,
         nomeCliente: order.payer_name ?? undefined,
-        itensUltimoPedido: itensPedido,
+        itensUltimoPedido: isGenericOrderPlaceholderSummary(itensPedido)
+          ? undefined
+          : itensPedido,
       });
 
       // Legacy orders have no originating conversation: do not guess the

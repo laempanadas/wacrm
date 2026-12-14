@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { toast } from 'sonner';
 import { CreditCard, Loader2, Send, Copy, Check } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -12,25 +12,93 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 import type { Contact, Message } from '@/types';
-import {
-  STORE_PIX_HOLDER,
-  STORE_PIX_KEY,
-} from '@/lib/orders/delivery-templates';
+import { parseSiteOrderToJson } from '@/lib/orders/site-order-parser';
+import { extractAddressFromText } from '@/lib/orders/text-order-parser';
 
 interface QuickPixButtonProps {
   conversationId: string;
   contact?: Contact | null;
   messages?: Message[];
   onSend: (text: string) => void;
+  onSentMessage?: (message: Message) => void;
   disabled?: boolean;
   readOnly?: boolean;
+}
+
+function sanitizeDetectedAddress(raw: string | undefined | null): string {
+  if (!raw) return '';
+  const cleaned = raw.replace(/^[*_\s]+|[*_\s]+$/g, '').trim();
+  if (!cleaned || cleaned.length <= 5) return '';
+  if (/^(?:frete\s+)?gr[aá]tis\b/i.test(cleaned)) return '';
+  if (/^(?:retirada|na loja|av\.?\s+industrial,?\s*750)\b/i.test(cleaned)) {
+    return '';
+  }
+  return cleaned;
+}
+
+function extractItemsFromMessageText(text: string): string | null {
+  const sitePayload = parseSiteOrderToJson(text);
+  if (sitePayload && sitePayload.items.length > 0) {
+    return sitePayload.items
+      .map((item) => {
+        const base = `${item.quantity}x ${item.name || item.sku || 'Item'}`;
+        if (item.flavors?.length) {
+          const fl = item.flavors
+            .map((f) => `${f.quantity}x ${f.name || f.sku || ''}`.trim())
+            .join(', ');
+          return `${base} (${fl})`;
+        }
+        return base;
+      })
+      .join(', ');
+  }
+
+  const lines = text.split(/\r?\n/);
+  const productLines: string[] = [];
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    // Aceita `• 2x ...`, `- 2x ...`, `* 2x ...`, ou `1. 2x ...`
+    if (!/^(?:[•*-]|\d+\.)\s+\d+\s*x\s+/i.test(trimmed)) {
+      continue;
+    }
+    const cleaned = trimmed
+      .replace(/\s*\[[A-Za-z0-9_\s.-]+\]/g, '')
+      .replace(/\(\s*R\$\s*[\d.,]+\s*\)/gi, '')
+      .trim();
+    if (cleaned) productLines.push(cleaned);
+  }
+
+  return productLines.length > 0 ? productLines.join('\n') : null;
+}
+
+function extractAddressFromMessageText(text: string): string {
+  const sitePayload = parseSiteOrderToJson(text);
+  if (sitePayload?.deliveryAddress) {
+    const cleanSiteAddr = sanitizeDetectedAddress(sitePayload.deliveryAddress);
+    if (cleanSiteAddr) return cleanSiteAddr;
+  }
+
+  const lines = text.split(/\r?\n/);
+  for (const line of lines) {
+    const labelMatch =
+      /(?:📍\s*)?\*?(?:Entregar\s+em|Endere[cç]o(?:\s+de\s+entrega)?|Local\s+de\s+entrega)\*?\s*:\*?\s*([^\n\r]+)/i.exec(
+        line
+      );
+    if (labelMatch?.[1]) {
+      const candidate = sanitizeDetectedAddress(labelMatch[1]);
+      if (candidate) return candidate;
+    }
+  }
+
+  const freeAddr = extractAddressFromText(text);
+  return sanitizeDetectedAddress(freeAddr);
 }
 
 export function QuickPixButton({
   conversationId,
   contact,
   messages = [],
-  onSend,
+  onSentMessage,
   disabled = false,
   readOnly = false,
 }: QuickPixButtonProps) {
@@ -39,22 +107,31 @@ export function QuickPixButton({
   const [copied, setCopied] = useState(false);
   const [generatedUrl, setGeneratedUrl] = useState<string | null>(null);
 
-  // Detecta automaticamente valor, itens e endereço a partir do histórico recente de mensagens
+  // Detecta automaticamente valor, itens reais e endereço válido a partir do histórico recente
   const detected = useMemo(() => {
     let amount = '';
     let itemsText = 'Pedido La Empanadas';
     let address = '';
 
-    // Procura nas mensagens mais recentes primeiro
     const reversed = [...messages].reverse();
+    const candidates = [
+      ...reversed.filter(
+        (m) => !(m.content_text || '').includes('Sabores confirmados pela cozinha')
+      ),
+      ...reversed.filter((m) =>
+        (m.content_text || '').includes('Sabores confirmados pela cozinha')
+      ),
+    ];
 
-    for (const m of reversed) {
+    for (const m of candidates) {
       const text = m.content_text || '';
+      if (!text) continue;
 
-      // Tenta achar total em formato brasileiro (ex: Total: R$ 140,00 ou R$ 140,00 ou 140,00)
       if (!amount) {
         const totalMatch =
-          text.match(/Total:\s*(?:R\$\s*)?([\d]+(?:[.,]\d{2})?)/i) ||
+          text.match(
+            /Total(?:\s+Estimado)?\s*\*?\s*:\*?\s*(?:R\$\s*)?([\d]+(?:[.,]\d{2})?)/i
+          ) ||
           text.match(/R\$\s*([\d]+(?:[.,]\d{2})?)/i) ||
           text.match(/\b([\d]{2,4}[.,]\d{2})\b/);
         if (totalMatch && totalMatch[1]) {
@@ -62,25 +139,17 @@ export function QuickPixButton({
         }
       }
 
-      // Tenta extrair lista de itens do catálogo se houver marcadores com bullet
-      if (itemsText === 'Pedido La Empanadas' && text.includes('•')) {
-        const bulletLines = text
-          .split('\n')
-          .filter((l) => l.trim().startsWith('•'))
-          .map((l) => l.trim())
-          .join('\n');
-        if (bulletLines) {
-          itemsText = bulletLines;
+      if (itemsText === 'Pedido La Empanadas') {
+        const extractedItems = extractItemsFromMessageText(text);
+        if (extractedItems) {
+          itemsText = extractedItems;
         }
       }
 
-      // Tenta extrair endereço mencionado
       if (!address) {
-        const addrMatch = text.match(
-          /(?:Entrega|Endereço|rua|av\.|alameda):\s*([^\n\r]+)/i
-        );
-        if (addrMatch && addrMatch[1] && addrMatch[1].trim().length > 5) {
-          address = addrMatch[1].trim();
+        const extractedAddr = extractAddressFromMessageText(text);
+        if (extractedAddr) {
+          address = extractedAddr;
         }
       }
     }
@@ -94,7 +163,15 @@ export function QuickPixButton({
   );
   const [addressStr, setAddressStr] = useState(detected.address || '');
 
-  // Sincroniza se o modal abrir e os valores iniciais estiverem vazios
+  useEffect(() => {
+    setGeneratedUrl(null);
+    setAmountStr(detected.amount || '');
+    setDescription(detected.itemsText || 'Pedido La Empanadas');
+    setAddressStr(detected.address || '');
+    // Reinicializa quando troca de conversa
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversationId]);
+
   function handleOpenChange(newOpen: boolean) {
     if (newOpen) {
       if (!amountStr && detected.amount) setAmountStr(detected.amount);
@@ -104,7 +181,11 @@ export function QuickPixButton({
       ) {
         setDescription(detected.itemsText);
       }
-      if (!addressStr && detected.address) setAddressStr(detected.address);
+      if (!sanitizeDetectedAddress(addressStr) && detected.address) {
+        setAddressStr(detected.address);
+      } else if (!sanitizeDetectedAddress(addressStr) && addressStr) {
+        setAddressStr('');
+      }
     }
     setOpen(newOpen);
   }
@@ -118,15 +199,58 @@ export function QuickPixButton({
     return isNaN(num) ? 0 : num;
   }, [amountStr]);
 
+  async function dispatchInteractiveButton(paymentUrl: string, title: string, cleanAddress?: string) {
+    const ctaRes = await fetch('/api/orders/send-payment-cta', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        conversationId,
+        contactId: contact?.id,
+        paymentUrl,
+        itemsSummary: title,
+        deliveryKind: 'delivery',
+        deliveryAddress: cleanAddress,
+        total: parsedAmount,
+      }),
+    });
+
+    const ctaData = (await (typeof ctaRes.clone === 'function'
+      ? ctaRes.clone()
+      : ctaRes
+    )
+      .json()
+      .catch(() => null)) as {
+      ok?: boolean;
+      error?: string;
+      sentMessage?: Message | null;
+    } | null;
+
+    if (!ctaRes.ok || !ctaData?.ok) {
+      toast.error(
+        ctaData?.error ??
+          'Link gerado, mas não foi possível enviar o botão interativo no WhatsApp.'
+      );
+      return false;
+    }
+
+    if (ctaData.sentMessage) {
+      onSentMessage?.(ctaData.sentMessage);
+    }
+    toast.success('Botão de pagamento Mercado Pago enviado na conversa!');
+    setOpen(false);
+    return true;
+  }
+
   async function handleGenerate(shouldSendToChat: boolean) {
     if (parsedAmount <= 0) {
-      toast.error('Informe um valor válido em reais (ex: 140,00).');
+      toast.error('Informe um valor válido em reais (ex: 42,00).');
       return;
     }
 
     setLoading(true);
     try {
       const title = description.trim() || 'Pedido La Empanadas';
+      const cleanAddress = sanitizeDetectedAddress(addressStr) || undefined;
       const payerName = contact?.name || undefined;
       const payerPhone = contact?.phone || undefined;
 
@@ -150,11 +274,13 @@ export function QuickPixButton({
           contactId: contact?.id,
           conversationId,
           deliveryKind: 'delivery',
-          deliveryAddress: addressStr.trim() || undefined,
+          deliveryAddress: cleanAddress,
         }),
       });
 
-      const data = (await res.json().catch(() => null)) as {
+      const data = (await (typeof res.clone === 'function' ? res.clone() : res)
+        .json()
+        .catch(() => null)) as {
         paymentUrl?: string;
         error?: string;
       } | null;
@@ -170,38 +296,28 @@ export function QuickPixButton({
       setGeneratedUrl(data.paymentUrl);
 
       if (shouldSendToChat) {
-        const formattedAmount = parsedAmount.toLocaleString('pt-BR', {
-          style: 'currency',
-          currency: 'BRL',
-        });
-
-        const addressLine = addressStr.trim()
-          ? `📍 *Entrega:* ${addressStr.trim()}\n\n`
-          : '';
-        const itemsBlock = description.trim() ? `${description.trim()}\n` : '';
-
-        const chatMessage =
-          `✅ *Sabores confirmados pela cozinha!*\n` +
-          `${itemsBlock}` +
-          `🚚 *Entrega:* GRÁTIS\n` +
-          `${addressLine}` +
-          `💵 *Total: ${formattedAmount}*\n\n` +
-          `🔒 *Pague com 100% de segurança pelo Mercado Pago* no link oficial abaixo (aceita *Cartão de Crédito* ou *Pix Copia e Cola*):\n` +
-          `${data.paymentUrl}\n\n` +
-          `💠 *Prefere pagar por Pix sem abrir o link?*\n` +
-          `Chave Pix (Celular): *${STORE_PIX_KEY}* (${STORE_PIX_HOLDER})\n` +
-          `_Se pagar pela chave Pix, envie o comprovante aqui no chat!_\n\n` +
-          `⚠️ _Nosso entregador apenas realiza a entrega (não leva maquininha). Assim que o pagamento for confirmado, iniciamos o preparo!_`;
-
-        onSend(chatMessage);
-        toast.success('Link Pix / Mercado Pago gerado e enviado na conversa!');
-        setOpen(false);
+        await dispatchInteractiveButton(data.paymentUrl, title, cleanAddress);
       } else {
         toast.success('Link gerado com sucesso!');
       }
     } catch (err) {
       console.error('[QuickPixButton] Erro ao gerar link:', err);
-      toast.error('Erro de conexão ao gerar link do Mercado Pago.');
+      toast.error('Erro de conexão ao gerar botão do Mercado Pago.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleResendExisting() {
+    if (!generatedUrl) return;
+    setLoading(true);
+    try {
+      const title = description.trim() || 'Pedido La Empanadas';
+      const cleanAddress = sanitizeDetectedAddress(addressStr) || undefined;
+      await dispatchInteractiveButton(generatedUrl, title, cleanAddress);
+    } catch (err) {
+      console.error('[QuickPixButton] Erro ao reenviar botão:', err);
+      toast.error('Erro de conexão ao reenviar botão no WhatsApp.');
     } finally {
       setLoading(false);
     }
@@ -223,7 +339,7 @@ export function QuickPixButton({
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger
         disabled={disabled || readOnly}
-        title="Gerar link de pagamento Pix / Mercado Pago"
+        title="Gerar botão de pagamento Mercado Pago / Pix"
         className="focus-visible:ring-ring inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-50 px-2.5 text-xs font-semibold text-emerald-700 shadow-xs transition-colors hover:bg-emerald-100/80 focus-visible:ring-1 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-900/60"
       >
         <CreditCard className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -240,7 +356,7 @@ export function QuickPixButton({
           <div className="border-border/60 flex items-center justify-between border-b pb-1">
             <div className="text-foreground flex items-center gap-1.5 text-sm font-semibold">
               <CreditCard className="h-4 w-4 text-emerald-500" />
-              <span>Gerar Link Mercado Pago</span>
+              <span>Enviar Botão Mercado Pago</span>
             </div>
             {parsedAmount > 0 && (
               <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 font-mono text-xs font-medium text-emerald-600 dark:text-emerald-400">
@@ -260,7 +376,7 @@ export function QuickPixButton({
                 </span>
                 <Input
                   id="pix-amount"
-                  placeholder="140,00"
+                  placeholder="42,00"
                   value={amountStr}
                   onChange={(e) => setAmountStr(e.target.value)}
                   className="h-8 pl-8 text-sm font-medium"
@@ -274,7 +390,7 @@ export function QuickPixButton({
               </Label>
               <Input
                 id="pix-desc"
-                placeholder="Ex: 4x Carne Suave, 2x Queijo..."
+                placeholder="Ex: 3x Empanada de Carne com Ovos"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 className="mt-1 h-8 text-xs"
@@ -298,7 +414,7 @@ export function QuickPixButton({
           {generatedUrl && (
             <div className="bg-muted/60 border-border/80 space-y-1.5 rounded-md border p-2 text-xs">
               <span className="text-muted-foreground text-[10px] font-semibold tracking-wider uppercase">
-                Link Gerado:
+                Botão Gerado:
               </span>
               <p className="text-foreground truncate font-mono text-[11px] break-all">
                 {generatedUrl}
@@ -327,12 +443,12 @@ export function QuickPixButton({
                   type="button"
                   variant="default"
                   size="sm"
-                  onClick={() => handleGenerate(true)}
+                  onClick={() => handleResendExisting()}
                   disabled={loading}
                   className="h-6 flex-1 bg-emerald-600 px-2 text-[11px] text-white hover:bg-emerald-700"
                 >
                   <Send className="mr-1 h-3 w-3" />
-                  Reenviar
+                  Reenviar Botão
                 </Button>
               </div>
             </div>
@@ -348,11 +464,11 @@ export function QuickPixButton({
               {loading ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Gerando Link...
+                  Enviando Botão...
                 </>
               ) : (
                 <>
-                  <Send className="h-3.5 w-3.5" />⚡ Gerar e Enviar no WhatsApp
+                  <Send className="h-3.5 w-3.5" />⚡ Gerar e Enviar Botão no WhatsApp
                 </>
               )}
             </Button>

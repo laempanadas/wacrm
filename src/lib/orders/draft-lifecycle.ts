@@ -1,23 +1,24 @@
 import { parseTextOrder } from './text-order-parser';
-import { normalizeSiteOrderText } from './site-order-parser';
+import {
+  isSiteOrderMessage,
+  parseSiteOrderToJson,
+} from './site-order-parser';
 import type { OrderDraft } from './order-draft';
 
+const EXPLICIT_NEW_ORDER_PREFIX =
+  /^(?:novo pedido|outro pedido|quero (?:fazer )?(?:um )?novo pedido)\s*[:,-]?\s*/i;
+
 export function isExplicitNewOrder(text: string): boolean {
-  return /^(?:novo pedido|outro pedido|quero (?:fazer )?(?:um )?novo pedido)\s*[:,-]?\s*/i.test(
-    text.trim()
-  );
+  const trimmed = text.trim();
+  if (isSiteOrderMessage(trimmed)) return true;
+  return EXPLICIT_NEW_ORDER_PREFIX.test(trimmed);
 }
 
 export function newOrderText(text: string): string {
-  const stripped = isExplicitNewOrder(text)
-    ? text
-        .trim()
-        .replace(
-          /^(?:novo pedido|outro pedido|quero (?:fazer )?(?:um )?novo pedido)\s*[:,-]?\s*/i,
-          ''
-        )
+  const trimmed = text.trim();
+  return EXPLICIT_NEW_ORDER_PREFIX.test(trimmed)
+    ? trimmed.replace(EXPLICIT_NEW_ORDER_PREFIX, '')
     : text;
-  return normalizeSiteOrderText(stripped);
 }
 
 export function shouldStartNewDraft(
@@ -49,9 +50,13 @@ export function shouldStartNewDraft(
 }
 
 export function hasFreshOrderIntent(text: string): boolean {
-  const clean = newOrderText(text).trim();
+  const stripped = newOrderText(text).trim();
+  if (isSiteOrderMessage(stripped)) {
+    return (parseSiteOrderToJson(stripped)?.items.length ?? 0) > 0;
+  }
   return (
-    /^(?:quero|vou querer|gostaria(?: de)?|manda|envia|\d+)\b/i.test(clean) &&
-    parseTextOrder(clean).hasItems
+    /^(?:quero|vou querer|gostaria(?: de)?|manda|envia|\d+)\b/i.test(
+      stripped
+    ) && parseTextOrder(stripped).hasItems
   );
 }

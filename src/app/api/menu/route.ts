@@ -1,15 +1,39 @@
 // ============================================================
-// /api/menu — CRM internal menu items management with fallback
+// /api/menu — CRM internal menu items management (Fonte Única da Verdade)
 // ============================================================
 
 import { NextResponse } from 'next/server';
+import { createClient } from '@supabase/supabase-js';
 import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account';
 import {
   MENU,
-  getMockMenuItems,
   DEFAULT_EMPANADA_IMAGE,
   type DynamicMenuItem,
 } from '@/lib/cardapio/menu';
+import {
+  generateSkuFromName,
+  inferComboFlavorsFromName,
+  normalizeUnifiedMenuItem,
+  parseAliasesInput,
+  type RawMenuItemRecord,
+} from '@/lib/cardapio/unified-catalog';
+import { syncMenuItemsToMetaCatalog } from '@/lib/cardapio/meta-catalog-sync';
+
+function getOptionalServiceClient() {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key) return null;
+  return createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
+
+function isMissingExtendedColumnError(message?: string | null): boolean {
+  if (!message) return false;
+  return /sku|aliases|combo_flavors_count|sort_order|archived_at|meta_sync/i.test(
+    message
+  );
+}
 
 export async function GET() {
   try {
@@ -23,16 +47,16 @@ export async function GET() {
       .order('name', { ascending: true });
 
     if (selectError) {
-      console.warn(
-        '[GET /api/menu] database error, falling back to mock menu:',
-        selectError.message
+      console.error('[GET /api/menu] database error:', selectError.message);
+      return NextResponse.json(
+        { error: 'Não foi possível carregar o cardápio do banco de dados.' },
+        { status: 500 }
       );
-      return NextResponse.json({ items: getMockMenuItems() });
     }
 
     let data = initialData;
 
-    // Auto-seed default catalog if empty
+    // Auto-seed official catalog if account has 0 items
     if (!data || data.length === 0) {
       const seedItems = MENU.flatMap((cat) =>
         cat.items.map((item) => ({
@@ -41,7 +65,7 @@ export async function GET() {
           price: item.price,
           category: cat.title,
           description: item.description ?? null,
-          image_url: DEFAULT_EMPANADA_IMAGE,
+          image_url: item.imageUrl || DEFAULT_EMPANADA_IMAGE,
           is_available: true,
         }))
       );
@@ -56,23 +80,51 @@ export async function GET() {
       if (!insertError && inserted) {
         data = inserted;
       }
+    } else {
+      // Garante o item oficial "Empanada Hamburguer" (emp_hamburguer) em contas existentes da La Empanadas
+      const hasOfficialMenu = data.some(
+        (row) =>
+          typeof row.name === 'string' &&
+          row.name.trim().toLowerCase() === 'empanada de carne com ovos'
+      );
+      const hasHamburguer = data.some(
+        (row) =>
+          typeof row.name === 'string' &&
+          row.name.trim().toLowerCase() === 'empanada hamburguer'
+      );
+      if (hasOfficialMenu && !hasHamburguer) {
+        const { data: addedHamburguer, error: addErr } = await supabase
+          .from('menu_items')
+          .insert({
+            account_id: accountId,
+            name: 'Empanada Hamburguer',
+            price: 14.0,
+            category: 'Empanadas Salgadas',
+            description:
+              'Hambúrguer bovino artesanal com queijo cheddar derretido e bacon.',
+            image_url:
+              'https://www.laempanadas.com.br/assets/js/img/empanada_bacon_cheesburguer.webp',
+            is_available: true,
+          })
+          .select('*')
+          .maybeSingle();
+        if (!addErr && addedHamburguer) {
+          data = [...data, addedHamburguer];
+        }
+      }
     }
 
-    const items = (data ?? []).map((row) => ({
-      ...row,
-      price: Number(row.price),
-      is_available: Boolean(row.is_available),
-      image_url: row.image_url || DEFAULT_EMPANADA_IMAGE,
-    }));
-
-    if (items.length === 0) {
-      return NextResponse.json({ items: getMockMenuItems() });
-    }
+    const items = ((data ?? []) as RawMenuItemRecord[])
+      .filter((row) => !row.archived_at)
+      .map((row) => normalizeUnifiedMenuItem(row))
+      .sort((a, b) => {
+        if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
+        return a.name.localeCompare(b.name, 'pt-BR');
+      });
 
     return NextResponse.json({ items });
   } catch (err) {
-    console.warn('[GET /api/menu] caught exception, returning mock menu:', err);
-    return NextResponse.json({ items: getMockMenuItems() });
+    return toErrorResponse(err);
   }
 }
 
@@ -85,6 +137,10 @@ export async function POST(request: Request) {
       description?: unknown;
       image_url?: unknown;
       is_available?: unknown;
+      sku?: unknown;
+      aliases?: unknown;
+      combo_flavors_count?: unknown;
+      sort_order?: unknown;
     } | null;
 
     const name = typeof body?.name === 'string' ? body.name.trim() : '';
@@ -129,23 +185,72 @@ export async function POST(request: Request) {
         : DEFAULT_EMPANADA_IMAGE;
     const is_available = body?.is_available !== false;
 
+    const requestedSku =
+      typeof body?.sku === 'string' && body.sku.trim()
+        ? body.sku.trim()
+        : generateSkuFromName(name, category);
+    const aliases = parseAliasesInput(body?.aliases);
+    const rawComboCount =
+      body?.combo_flavors_count !== undefined
+        ? Number(body.combo_flavors_count)
+        : inferComboFlavorsFromName(name);
+    const combo_flavors_count =
+      Number.isInteger(rawComboCount) && rawComboCount >= 0 && rawComboCount <= 30
+        ? rawComboCount
+        : 0;
+    const sort_order =
+      body?.sort_order !== undefined && Number.isFinite(Number(body.sort_order))
+        ? Math.trunc(Number(body.sort_order))
+        : 500;
+
     let savedItem: DynamicMenuItem | null = null;
+    let resolvedAccountId: string | null = null;
 
     try {
       const { supabase, accountId } = await getCurrentAccount();
-      const { data: item, error } = await supabase
+      resolvedAccountId = accountId;
+
+      const basePayload = {
+        account_id: accountId,
+        name,
+        price: priceNum,
+        category,
+        description,
+        image_url,
+        is_available,
+      };
+
+      const hasExtendedInput =
+        body?.sku !== undefined ||
+        body?.aliases !== undefined ||
+        body?.combo_flavors_count !== undefined ||
+        body?.sort_order !== undefined;
+
+      const insertPayload = hasExtendedInput
+        ? {
+            ...basePayload,
+            sku: requestedSku,
+            aliases,
+            combo_flavors_count,
+            sort_order,
+          }
+        : basePayload;
+
+      let { data: item, error } = await supabase
         .from('menu_items')
-        .insert({
-          account_id: accountId,
-          name,
-          price: priceNum,
-          category,
-          description,
-          image_url,
-          is_available,
-        })
+        .insert(insertPayload)
         .select('*')
         .single();
+
+      if (error && hasExtendedInput && isMissingExtendedColumnError(error.message)) {
+        const retry = await supabase
+          .from('menu_items')
+          .insert(basePayload)
+          .select('*')
+          .single();
+        item = retry.data;
+        error = retry.error;
+      }
 
       if (!error && item) {
         savedItem = {
@@ -169,6 +274,34 @@ export async function POST(request: Request) {
         image_url,
         is_available,
       };
+    } else if (resolvedAccountId) {
+      const adminDb = getOptionalServiceClient();
+      if (adminDb) {
+        if (!savedItem.sku) {
+          await adminDb
+            .from('menu_items')
+            .update({
+              sku: requestedSku,
+              combo_flavors_count,
+            })
+            .eq('id', savedItem.id)
+            .eq('account_id', resolvedAccountId);
+          savedItem.sku = requestedSku;
+        }
+        const syncRes = await syncMenuItemsToMetaCatalog({
+          supabase: adminDb,
+          accountId: resolvedAccountId,
+          items: [
+            {
+              ...savedItem,
+              sku: savedItem.sku || requestedSku,
+            } as RawMenuItemRecord,
+          ],
+          operation: 'UPSERT',
+        });
+        savedItem.meta_sync_status = syncRes.status;
+        savedItem.meta_last_error = syncRes.error ?? null;
+      }
     }
 
     return NextResponse.json({ item: savedItem }, { status: 201 });

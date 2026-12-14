@@ -14,29 +14,32 @@ interface PaymentLinkButtonProps {
   externalReference?: string;
   /** Nome do cliente, apenas informativo na preferência. */
   payerName?: string;
+  /** Contato vinculado para envio do botão interativo CTA no WhatsApp. */
+  contactId?: string;
+  /** Conversa vinculada opcional. */
+  conversationId?: string;
 }
 
 /**
- * Botão de geração de link de pagamento via Mercado Pago.
- *
- * Chama `POST /api/payments/mercado-pago`. Se a integração ainda não
- * estiver configurada (sem MP_ACCESS_TOKEN), o endpoint responde 503
- * e mostramos um aviso amigável — nada quebra.
+ * Botão de geração de pagamento via Mercado Pago com envio de botão interativo CTA no WhatsApp.
  */
 export function PaymentLinkButton({
   title,
   amount,
   externalReference,
   payerName,
+  contactId,
+  conversationId,
 }: PaymentLinkButtonProps) {
   const [loading, setLoading] = useState(false);
+  const [sendingCta, setSendingCta] = useState(false);
   const [paymentUrl, setPaymentUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   async function handleGenerate() {
     if (!Number.isFinite(amount) || amount <= 0) {
       toast.error(
-        'Defina um valor válido para o pedido antes de gerar o link.'
+        'Defina um valor válido para o pedido antes de gerar o pagamento.'
       );
       return;
     }
@@ -49,6 +52,8 @@ export function PaymentLinkButton({
           items: [{ title, quantity: 1, unitPrice: amount }],
           externalReference,
           payerName,
+          ...(contactId ? { contactId } : {}),
+          ...(conversationId ? { conversationId } : {}),
         }),
       });
       const data = (await res.json().catch(() => null)) as {
@@ -59,15 +64,15 @@ export function PaymentLinkButton({
       if (!res.ok || !data?.paymentUrl) {
         toast.error(
           data?.error ??
-            'Não foi possível gerar o link de pagamento. Tente novamente.'
+            'Não foi possível gerar o pagamento. Tente novamente.'
         );
         return;
       }
 
       setPaymentUrl(data.paymentUrl);
-      toast.success('Link de pagamento gerado!');
+      toast.success('Pagamento Mercado Pago gerado!');
     } catch {
-      toast.error('Erro de rede ao gerar o link de pagamento.');
+      toast.error('Erro de rede ao gerar o pagamento.');
     } finally {
       setLoading(false);
     }
@@ -78,19 +83,53 @@ export function PaymentLinkButton({
     try {
       await navigator.clipboard.writeText(paymentUrl);
       setCopied(true);
-      toast.success('Link copiado! Cole no WhatsApp para enviar ao cliente.');
+      toast.success('Link copiado para a área de transferência.');
       setTimeout(() => setCopied(false), 2000);
     } catch {
       toast.error('Não foi possível copiar o link.');
     }
   }
 
-  function handleSendWhatsapp() {
+  async function handleSendWhatsapp() {
     if (!paymentUrl) return;
-    const msg = encodeURIComponent(
-      `🫔 *La Empanadas*\nAqui está o link para pagamento do seu pedido:\n${paymentUrl}`
-    );
-    window.open(`https://wa.me/?text=${msg}`, '_blank', 'noopener');
+    if (!contactId && !conversationId) {
+      toast.error(
+        'Vincule um contato ao pedido para enviar o botão interativo no WhatsApp.'
+      );
+      return;
+    }
+    setSendingCta(true);
+    try {
+      const res = await fetch('/api/orders/send-payment-cta', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          conversationId,
+          contactId,
+          paymentUrl,
+          itemsSummary: title,
+          total: amount,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        error?: string;
+      } | null;
+
+      if (!res.ok || !data?.ok) {
+        toast.error(
+          data?.error ??
+            'Não foi possível enviar o botão de pagamento no WhatsApp.'
+        );
+        return;
+      }
+
+      toast.success('Botão de pagamento enviado no WhatsApp do cliente!');
+    } catch {
+      toast.error('Erro de conexão ao enviar botão no WhatsApp.');
+    } finally {
+      setSendingCta(false);
+    }
   }
 
   return (
@@ -102,7 +141,7 @@ export function PaymentLinkButton({
       {!paymentUrl ? (
         <Button
           type="button"
-          onClick={handleGenerate}
+          onClick={() => void handleGenerate()}
           disabled={loading}
           className="w-full"
         >
@@ -111,7 +150,7 @@ export function PaymentLinkButton({
           ) : (
             <CreditCard className="h-4 w-4" />
           )}
-          Gerar link de pagamento
+          Gerar botão de pagamento
         </Button>
       ) : (
         <div className="space-y-2">
@@ -122,7 +161,7 @@ export function PaymentLinkButton({
             <Button
               type="button"
               variant="outline"
-              onClick={handleCopy}
+              onClick={() => void handleCopy()}
               className="flex-1"
             >
               {copied ? (
@@ -134,11 +173,16 @@ export function PaymentLinkButton({
             </Button>
             <Button
               type="button"
-              onClick={handleSendWhatsapp}
+              disabled={sendingCta}
+              onClick={() => void handleSendWhatsapp()}
               className="flex-1"
             >
-              <MessageCircle className="h-4 w-4" />
-              Enviar no WhatsApp
+              {sendingCta ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <MessageCircle className="h-4 w-4" />
+              )}
+              Enviar botão no WhatsApp
             </Button>
           </div>
         </div>
