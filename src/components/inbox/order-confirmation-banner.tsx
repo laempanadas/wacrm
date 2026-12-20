@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, AlertTriangle, Loader2, Store } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { STORE_PICKUP_ADDRESS } from '@/lib/orders/delivery-templates';
 import type { OrderDraft } from '@/lib/orders/order-draft';
 import type { Message } from '@/types';
 
@@ -135,7 +136,7 @@ export function OrderConfirmationBanner({
           </p>
           <p className="text-muted-foreground">
             {isRetirada
-              ? '🛍️ Retirada na loja (Av. Industrial, 750)'
+              ? `🛍️ Retirada na loja (${STORE_PICKUP_ADDRESS})`
               : draft.deliveryAddress
                 ? `📍 Entrega: ${draft.deliveryAddress}`
                 : '⚠️ Aguardando endereço completo do cliente'}

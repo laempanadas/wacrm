@@ -23,6 +23,13 @@ export const STORE_PIX_HOLDER =
   'Banco iFood — La Empanadas';
 
 /**
+ * Endereço físico oficial para retirada no balcão (alinhado com laempanadas.com.br).
+ */
+export const STORE_PICKUP_ADDRESS =
+  process.env.NEXT_PUBLIC_STORE_PICKUP_ADDRESS?.trim() ||
+  'Rua Marina, 474 - Campestre, Santo André';
+
+/**
  * Aviso curto e transparente sobre a política de pagamento no delivery.
  */
 export const DELIVERY_PAYMENT_POLICY_SHORT =
@@ -61,7 +68,7 @@ export function buildSafePaymentMessageBody(args: {
     lines.push(args.itemsSummary.trim());
   }
   if (args.deliveryKind === 'retirada') {
-    lines.push('🛍️ *Modalidade:* Retirada na loja (Av. Industrial, 750)');
+    lines.push(`🛍️ *Modalidade:* Retirada na loja (${STORE_PICKUP_ADDRESS})`);
   } else {
     lines.push('🚚 *Entrega:* GRÁTIS');
     if (args.deliveryAddress?.trim()) {

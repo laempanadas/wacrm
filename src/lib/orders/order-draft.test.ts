@@ -139,7 +139,7 @@ describe('structured order draft', () => {
     expect(pickup.draft.stage).toBe('awaiting_confirmation');
     expect(pickup.draft.version).toBeGreaterThan(first.draft.version);
     expect(pickup.reply).toContain('Retirada na loja');
-    expect(pickup.reply).toContain('Av. Industrial, 750');
+    expect(pickup.reply).toContain('Rua Marina, 474');
     expect(pickup.reply).toContain('Total: R$ 28,00');
     expect(pickup.reply).toContain('CONFIRMO O PEDIDO');
     expect(pickup.checkout).toBe(false);

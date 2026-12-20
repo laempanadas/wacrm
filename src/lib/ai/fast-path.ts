@@ -62,7 +62,7 @@ export function checkZeroTokenMatch(messageText: string): FastPathMatch {
     };
   }
 
-  // PADRÃO 1: Status/Atendimento ("Estão atendendo?", "Aberto?", "Boa noite")
+  // PADRÃO 1: Status/Atendimento e saudações naturais ("Estão atendendo?", "Boa noite", "Tb com vcs", "Opa, td bem?")
   if (
     matchesPatterns(messageText, [
       'estao atendendo',
@@ -78,7 +78,13 @@ export function checkZeroTokenMatch(messageText: string): FastPathMatch {
       'ola',
       'olá',
       'oi',
-    ])
+      'tudo bem',
+      'td bem',
+      'tudo bom',
+    ]) ||
+    /^(?:opa|e\s*ai|tb(?:\s+com\s+(?:vcs?|voces))?|como\s+vao)(?:[,!.\s]+(?:tudo\s+bem|td\s+bem|com\s+(?:vcs?|voces)))*[.!?]*$/.test(
+      normalized
+    )
   ) {
     return {
       matched: true,

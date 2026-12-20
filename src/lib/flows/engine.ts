@@ -38,9 +38,15 @@ import {
 } from '@/lib/cardapio/store-settings';
 import {
   DELIVERY_PAYMENT_POLICY_SHORT,
+  STORE_PICKUP_ADDRESS,
   buildSafePaymentMessageBody,
 } from '@/lib/orders/delivery-templates';
-import { isCompleteDeliveryAddress } from '@/lib/orders/text-order-parser';
+import {
+  extractStreetWithoutNumber,
+  inspectPartialDeliveryAddress,
+  isCompleteDeliveryAddress,
+  tryCompletePartialDeliveryAddress,
+} from '@/lib/orders/text-order-parser';
 import { classifyFaq, faqResponse } from '@/lib/orders/store-faq';
 import { groundCatalogOrder } from './catalog-order';
 import { HANDOFF_WAITING, sendHandoffNotice } from '@/lib/whatsapp/handoff';
@@ -1143,7 +1149,7 @@ async function advanceFromNodeKey(
               .join('\n');
             const modalLine =
               validDelivery === 'retirada'
-                ? '🛍️ *Modalidade:* Retirada na loja (Av. Industrial, 750)'
+                ? `🛍️ *Modalidade:* Retirada na loja (${STORE_PICKUP_ADDRESS})`
                 : `🚚 *Entrega:* GRÁTIS\n📍 *Endereço:* ${orderAddress}`;
             const awaitingMsg =
               `✅ *Pedido anotado!*\n` +
@@ -1636,20 +1642,53 @@ async function handleReplyForActiveRun(
     currentNode.node_type === 'collect_input'
   ) {
     const cfg = currentNode.config as unknown as CollectInputNodeConfig;
-    const captured = message.text.trim();
-    if (
-      flow?.trigger_type === 'catalog_order' &&
-      cfg.var_key === 'endereco' &&
-      !isCompleteDeliveryAddress(captured)
-    ) {
-      await engineSendText({
-        accountId: run.account_id,
-        userId: run.user_id,
-        conversationId: run.conversation_id!,
-        contactId: run.contact_id!,
-        text: 'Envie o endereço completo (Rua, Número e Bairro) antes de confirmar o pedido.',
-      });
-      return { consumed: true, flow_run_id: run.id, outcome: 'advanced' };
+    let captured = message.text.trim();
+    if (flow?.trigger_type === 'catalog_order' && cfg.var_key === 'endereco') {
+      const priorPartial =
+        typeof run.vars?.endereco_parcial === 'string'
+          ? run.vars.endereco_parcial.trim()
+          : '';
+      if (priorPartial && !isCompleteDeliveryAddress(captured)) {
+        const merged = tryCompletePartialDeliveryAddress(priorPartial, captured);
+        if (merged) {
+          captured = merged.address;
+        }
+      }
+      if (!isCompleteDeliveryAddress(captured)) {
+        const partial = inspectPartialDeliveryAddress(captured);
+        const streetOnly =
+          partial.status !== 'missing_neighborhood'
+            ? extractStreetWithoutNumber(captured)
+            : null;
+        if (partial.status === 'missing_neighborhood' || streetOnly) {
+          const savedPartial =
+            partial.status === 'missing_neighborhood' ? captured : streetOnly!;
+          await writeFlowVars(db, run, {
+            ...run.vars,
+            endereco_parcial: savedPartial,
+          });
+          const prompt =
+            partial.status === 'missing_neighborhood'
+              ? `📍 Anotei *${partial.formatted}*! Só falta me confirmar o *bairro* (e complemento, se tiver) antes de confirmar o pedido.`
+              : `📍 Anotei *${streetOnly}*! Qual é o *número* do imóvel e o *bairro* para a entrega?`;
+          await engineSendText({
+            accountId: run.account_id,
+            userId: run.user_id,
+            conversationId: run.conversation_id!,
+            contactId: run.contact_id!,
+            text: prompt,
+          });
+          return { consumed: true, flow_run_id: run.id, outcome: 'advanced' };
+        }
+        await engineSendText({
+          accountId: run.account_id,
+          userId: run.user_id,
+          conversationId: run.conversation_id!,
+          contactId: run.contact_id!,
+          text: 'Envie o endereço completo (Rua, Número e Bairro) antes de confirmar o pedido.',
+        });
+        return { consumed: true, flow_run_id: run.id, outcome: 'advanced' };
+      }
     }
     if (captured.length > 0 && cfg.var_key) {
       const newVars = { ...run.vars, [cfg.var_key]: captured };

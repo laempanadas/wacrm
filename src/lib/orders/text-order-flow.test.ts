@@ -1282,7 +1282,7 @@ describe('text order pipeline (all external effects mocked)', () => {
     expect(f.state().deliveryKind).toBe('retirada');
     expect(f.state().deliveryAddress).toBeUndefined();
     expect(f.messages.at(-1)?.content_text).toContain('Retirada na loja');
-    expect(f.messages.at(-1)?.content_text).toContain('Av. Industrial, 750');
+    expect(f.messages.at(-1)?.content_text).toContain('Rua Marina, 474');
     expect(f.messages.at(-1)?.content_text).toContain('Total: R$ 28,00');
     expect(f.messages.at(-1)?.content_text).toContain('CONFIRMO O PEDIDO');
     expect(createOrderWithMercadoPago).not.toHaveBeenCalled();

@@ -10,7 +10,10 @@ import {
 import { isCompleteDeliveryAddress } from '@/lib/orders/text-order-parser';
 import { createOrderWithMercadoPago } from '@/lib/orders/create-order-with-mercado-pago';
 import { createOrderDeal } from '@/lib/orders/create-order';
-import { buildSafePaymentMessageBody } from '@/lib/orders/delivery-templates';
+import {
+  STORE_PICKUP_ADDRESS,
+  buildSafePaymentMessageBody,
+} from '@/lib/orders/delivery-templates';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { normalizePhone } from '@/lib/whatsapp/phone-utils';
 import { sendTextMessage } from '@/lib/whatsapp/meta-api';
@@ -259,7 +262,7 @@ export async function POST(request: Request) {
       const confirmText =
         `✅ *Sabores confirmados pela cozinha!*\n` +
         `${itemsText}\n` +
-        `🛍️ *Retirada na loja:* Av. Industrial, 750\n` +
+        `🛍️ *Retirada na loja:* ${STORE_PICKUP_ADDRESS}\n` +
         `💵 *Pagamento na retirada: ${totalFormatted}*\n\n` +
         `🥟 Seu pedido já entrou em preparo! Avisamos por aqui assim que estiver pronto.`;
 

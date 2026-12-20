@@ -14,9 +14,17 @@ import {
   saveContactOrderFields,
 } from '@/lib/orders/custom-fields';
 import { formatOrderSummary } from '@/lib/orders/order-history';
-import { isCompleteDeliveryAddress } from '@/lib/orders/text-order-parser';
-import { isExplicitNewOrder, newOrderText, shouldStartNewDraft } from '@/lib/orders/draft-lifecycle';
+import {
+  inspectPartialDeliveryAddress,
+  isCompleteDeliveryAddress,
+} from '@/lib/orders/text-order-parser';
+import {
+  isExplicitNewOrder,
+  newOrderText,
+  shouldStartNewDraft,
+} from '@/lib/orders/draft-lifecycle';
 import { STORE_FAQ } from '@/lib/orders/store-faq-config';
+import { STORE_PICKUP_ADDRESS } from '@/lib/orders/delivery-templates';
 import {
   formatStorePausedCustomerNotice,
   isWhatsAppOrderingOpen,
@@ -301,7 +309,7 @@ export function createAttendantToolExecutor(args: {
       deliveryFee: 'R$ 0,00 (GRÁTIS, sem mínimo)',
       deliveryKind: draft.deliveryKind ?? null,
       deliveryAddress: draft.deliveryAddress ?? null,
-      pickupAddress: 'Av. Industrial, 750',
+      pickupAddress: STORE_PICKUP_ADDRESS,
       savedAddress,
       missingComboFlavors,
       unresolved: draft.unresolved,
@@ -310,20 +318,37 @@ export function createAttendantToolExecutor(args: {
       ...(extra?.unavailableMessage
         ? { unavailableMessage: extra.unavailableMessage }
         : {}),
-      guidance:
-        draft.stage === 'payment_created'
-          ? 'Pedido já possui pagamento gerado. Não altere itens; se o cliente pedir o link novamente e o total estiver confirmado no histórico, ou transfira se pedir alteração.'
-          : draft.stage === 'needs_human'
-            ? 'Este pedido contém pendências/observações que exigem atenção humana. Explique claramente que nenhuma cobrança foi gerada e aguarde um atendente (ou acione transferir_atendente).'
-            : draft.stage === 'awaiting_confirmation' || extra?.blockedCheckoutAttempt
-              ? 'Resumo completo e validado no servidor! Apresente o resumo com o total exato (frete GRÁTIS), explique de forma estruturada as opções de pagamento do delivery (Link Seguro Mercado Pago ou Chave Pix, pois o entregador não leva maquininha) e peça para o cliente responder exatamente: CONFIRMO O PEDIDO.'
-              : draft.items.length === 0
-                ? 'Carrinho vazio. Ajude o cliente a escolher sabores disponíveis do cardápio (sem abordar pagamento na saudação inicial).'
-                : missingComboFlavors > 0
-                  ? `Combo anotado! Pergunte ao cliente quais os ${missingComboFlavors} sabores de empanada disponíveis ele deseja escolher para montar o combo antes de pedir o endereço.`
-                  : draft.deliveryKind === 'delivery'
-                    ? 'Peça o endereço completo (Rua, Número e Bairro) ou confirme o endereço salvo se houver.'
-                    : 'Mostre os itens e o total atual ao cliente e pergunte se prefere ENTREGA (frete GRÁTIS) ou RETIRADA (Av. Industrial, 750).',
+      guidance: (() => {
+        if (draft.stage === 'payment_created') {
+          return 'Pedido já possui pagamento gerado. Não altere itens; se o cliente pedir o link novamente e o total estiver confirmado no histórico, ou transfira se pedir alteração.';
+        }
+        if (draft.stage === 'needs_human') {
+          return 'Este pedido contém pendências/observações que exigem atenção humana. Explique claramente que nenhuma cobrança foi gerada e aguarde um atendente (ou acione transferir_atendente).';
+        }
+        if (
+          draft.stage === 'awaiting_confirmation' ||
+          extra?.blockedCheckoutAttempt
+        ) {
+          return 'Resumo completo e validado no servidor! Apresente o resumo com o total exato (frete GRÁTIS), explique de forma estruturada as opções de pagamento do delivery (Link Seguro Mercado Pago ou Chave Pix, pois o entregador não leva maquininha) e peça para o cliente responder exatamente: CONFIRMO O PEDIDO.';
+        }
+        if (draft.items.length === 0) {
+          return 'Carrinho vazio. Ajude o cliente a escolher sabores disponíveis do cardápio (sem abordar pagamento na saudação inicial).';
+        }
+        if (missingComboFlavors > 0) {
+          return `Combo anotado! Pergunte ao cliente quais os ${missingComboFlavors} sabores de empanada disponíveis ele deseja escolher para montar o combo antes de pedir o endereço.`;
+        }
+        const partial = inspectPartialDeliveryAddress(draft.deliveryAddress);
+        if (partial.status === 'missing_neighborhood') {
+          return `Confirme que já anotou "${partial.formatted}" e peça APENAS o bairro (e complemento opcional, como casa/apto) — não repita pedido genérico de Rua e Número.`;
+        }
+        if (partial.status === 'missing_number_and_neighborhood') {
+          return `Confirme que já anotou "${partial.formatted}" e peça apenas o número do imóvel e o bairro.`;
+        }
+        if (draft.deliveryKind === 'delivery') {
+          return 'Peça o endereço completo (Rua, Número e Bairro) sem citar nome de avenida real como exemplo — ou confirme o endereço salvo se houver.';
+        }
+        return `Mostre os itens e o total atual ao cliente e pergunte de forma limpa se prefere ENTREGA (frete GRÁTIS) ou RETIRADA no balcão — NÃO cite endereço de rua nessa pergunta para não confundir o cliente (só informe "${STORE_PICKUP_ADDRESS}" depois que o cliente escolher RETIRADA).`;
+      })(),
     };
   }
 
@@ -355,7 +380,7 @@ export function createAttendantToolExecutor(args: {
           : [],
         unavailableItems: (snapshot?.unavailable ?? []).map((item) => item.name),
         deliveryFee: STORE_FAQ.taxa_entrega,
-        pickupAddress: 'Av. Industrial, 750',
+        pickupAddress: STORE_PICKUP_ADDRESS,
         paymentMethods: STORE_FAQ.como_pagar,
         unconfirmedPolicies: {
           horario: 'Não confirmado no sistema — se perguntado, transfira para atendente.',

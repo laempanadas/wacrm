@@ -6,17 +6,22 @@ import {
 import {
   extractAddressFromText,
   extractDeliveryKindFromText,
+  inspectPartialDeliveryAddress,
   isCompleteDeliveryAddress,
   isAddressConfirmation,
   isOrderOpeningWithoutItems,
   parseCatalogOrder,
+  tryCompletePartialDeliveryAddress,
   type ParsedOrderItem,
   type ProductCatalogEntry,
 } from './text-order-parser';
 
 import { STORE_FAQ } from './store-faq-config';
 import { classifyFaq } from './store-faq';
-import { DELIVERY_PAYMENT_CONFIRMATION_BLOCK } from './delivery-templates';
+import {
+  DELIVERY_PAYMENT_CONFIRMATION_BLOCK,
+  STORE_PICKUP_ADDRESS,
+} from './delivery-templates';
 
 export interface OrderDraft {
   id: string;
@@ -235,6 +240,14 @@ function summaryReply(
     return `Ótima escolha! 🥟 Seu pedido até agora:\n${itemsText}\n${total}\n\nQuais ${missingCombo === 1 ? 'o *1 sabor* de empanada que você gostaria' : `os *${missingCombo} sabores* de empanada você gostaria`} no seu combo?${flavorsBlock}`;
   }
   if (draft.stage === 'awaiting_address') {
+    const partialCheck = inspectPartialDeliveryAddress(draft.deliveryAddress);
+    if (partialCheck.status === 'missing_neighborhood') {
+      return (
+        `📍 Anotei *${partialCheck.formatted}*!\n` +
+        `Só falta me confirmar o *bairro* (e complemento, se tiver — ex: casa, apto) para completar o endereço (Rua, Número e Bairro) e fecharmos seu pedido.`
+      );
+    }
+
     const quantity = draft.items.reduce((sum, item) => sum + item.quantity, 0);
     const noun = draft.items.every((item) => /^empanada\b/i.test(item.title))
       ? quantity === 1
@@ -243,10 +256,18 @@ function summaryReply(
       : quantity === 1
         ? 'item'
         : 'itens';
-    if (draft.deliveryKind === 'delivery' || Boolean(draft.deliveryAddress)) {
+    if (draft.deliveryKind === 'delivery') {
       return `Combinado, *Entrega* (frete *GRÁTIS*)!\n${itemsText}\n${total}\nPor favor, envie o endereço completo (Rua, Número e Bairro).`;
     }
-    return `Anotado! Temos ${quantity} ${noun} no seu pedido:\n${itemsText}\n${total}\n\nQuer adicionar mais algo (bebida, sobremesa)?\nPara fechar, responda *ENTREGA* (frete *GRÁTIS*) ou *RETIRADA* (Av. Industrial, 750) — ou já envie o endereço completo (Rua, Número e Bairro).`;
+    return (
+      `Anotado! Temos ${quantity} ${noun} no seu pedido:\n` +
+      `${itemsText}\n` +
+      `${total}\n\n` +
+      `Quer adicionar mais algo (bebida, sobremesa)?\n` +
+      `Como prefere receber?\n` +
+      `• Responda *ENTREGA* (frete *GRÁTIS*) e envie o endereço completo (Rua, Número e Bairro)\n` +
+      `• Ou responda *RETIRADA* para buscar no balcão`
+    );
   }
   if (
     previous.stage === 'awaiting_confirmation' &&
@@ -254,7 +275,7 @@ function summaryReply(
   )
     return 'Seu pedido continua salvo. Responda CONFIRMO O PEDIDO para gerar o pagamento, ou envie uma correção.';
   if (draft.deliveryKind === 'retirada') {
-    return `${summary}\n🛍️ *Retirada na loja* (Av. Industrial, 750)\n${total}\nPagamento online seguro via Mercado Pago ou Pix (ou na retirada). Confira todas as linhas e observações. Responda CONFIRMO O PEDIDO para confirmar os sabores com a cozinha e gerar o pagamento, ou envie uma correção.`;
+    return `${summary}\n🛍️ *Retirada na loja* (${STORE_PICKUP_ADDRESS})\n${total}\nPagamento online seguro via Mercado Pago ou Pix (ou na retirada). Confira todas as linhas e observações. Responda CONFIRMO O PEDIDO para confirmar os sabores com a cozinha e gerar o pagamento, ou envie uma correção.`;
   }
   return `${summary}\n🚚 Entrega: *GRÁTIS*\n${total}\nEndereço: ${draft.deliveryAddress}\n\n${DELIVERY_PAYMENT_CONFIRMATION_BLOCK}\n\nConfira todas as linhas e observações. Responda CONFIRMO O PEDIDO para confirmar os sabores com a cozinha e gerar o pagamento, ou envie uma correção.`;
 }
@@ -889,6 +910,33 @@ export function advanceOrderDraft(
       draft.version += 1;
     }
   } else if (
+    previous.stage === 'awaiting_address' &&
+    previous.deliveryKind !== 'retirada' &&
+    text.trim() &&
+    !confirms &&
+    !removeLine &&
+    removeFlavorIndex < 0 &&
+    !ambiguousChange &&
+    !naturalChange &&
+    !conversationalReply &&
+    !parsed.hasItems &&
+    !parsed.unresolved?.length &&
+    directUnavailableItems.length === 0
+  ) {
+    const completedPartial = draft.deliveryAddress
+      ? tryCompletePartialDeliveryAddress(draft.deliveryAddress, text)
+      : null;
+
+    if (completedPartial) {
+      draft.deliveryAddress = completedPartial.address;
+      draft.deliveryKind = 'delivery';
+      draft.version += 1;
+    } else {
+      // A follow-up that was not consumed is not consent. Preserve it for review.
+      draft.unresolved.push(text.trim());
+      draft.version += 1;
+    }
+  } else if (
     text.trim() &&
     !confirms &&
     !removeLine &&
@@ -970,9 +1018,21 @@ export function advanceOrderDraft(
             draft.stage === 'collecting' && pendingComboFlavors
               ? `Quais sabores de empanada você gostaria para completar seu combo?`
               : draft.stage === 'awaiting_address'
-                ? draft.deliveryKind === 'delivery' || Boolean(draft.deliveryAddress)
-                  ? 'Por favor, envie o endereço completo (Rua, Número e Bairro).'
-                  : 'Responda ENTREGA (frete GRÁTIS) ou RETIRADA (Av. Industrial, 750), ou envie o endereço completo (Rua, Número e Bairro).'
+                ? (() => {
+                    const partial = inspectPartialDeliveryAddress(
+                      draft.deliveryAddress
+                    );
+                    if (partial.status === 'missing_neighborhood') {
+                      return `Já anotei *${partial.formatted}*! Só falta me confirmar o *bairro* (e complemento, se tiver) para fecharmos seu pedido.`;
+                    }
+                    if (partial.status === 'missing_number_and_neighborhood') {
+                      return `Já anotei *${partial.formatted}*! Qual é o *número* do imóvel e o *bairro* para a entrega?`;
+                    }
+                    if (draft.deliveryKind === 'delivery') {
+                      return 'Por favor, envie o endereço completo (Rua, Número e Bairro).';
+                    }
+                    return 'Responda ENTREGA (frete GRÁTIS) e envie o endereço completo (Rua, Número e Bairro), ou responda RETIRADA para buscar no balcão.';
+                  })()
                 : 'Para gerar o pagamento, responda CONFIRMO O PEDIDO, ou envie uma correção.'
           }`
         : summaryReply(draft, previous, catalog);

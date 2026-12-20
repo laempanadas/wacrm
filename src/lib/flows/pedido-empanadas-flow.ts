@@ -14,6 +14,7 @@
  *   3. Notifica a equipe (handoff) com o resumo do pedido.
  */
 
+import { STORE_PICKUP_ADDRESS } from '@/lib/orders/delivery-templates';
 import type { FlowTemplate } from './templates';
 import type {
   CollectInputNodeConfig,
@@ -234,7 +235,7 @@ export const PEDIDO_EMPANADAS_FLOW: FlowTemplate = {
       node_key: 'confirm_retirada',
       node_type: 'send_message' as const,
       config: {
-        text: '✅ *Pedido confirmado!*\n\n📍 Retire na *Av. Industrial, 750*\n⏱️ Fica pronto em 20-30 minutos\n💵 Pagamento na retirada: *{{vars.total_formatado}}*',
+        text: `✅ *Pedido confirmado!*\n\n📍 Retire na *${STORE_PICKUP_ADDRESS}*\n⏱️ Fica pronto em 20-30 minutos\n💵 Pagamento na retirada: *{{vars.total_formatado}}*`,
         next_node_key: 'handoff_retirada',
       } as SendMessageNodeConfig,
     },

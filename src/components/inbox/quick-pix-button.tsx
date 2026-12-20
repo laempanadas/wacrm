@@ -30,7 +30,11 @@ function sanitizeDetectedAddress(raw: string | undefined | null): string {
   const cleaned = raw.replace(/^[*_\s]+|[*_\s]+$/g, '').trim();
   if (!cleaned || cleaned.length <= 5) return '';
   if (/^(?:frete\s+)?gr[aá]tis\b/i.test(cleaned)) return '';
-  if (/^(?:retirada|na loja|av\.?\s+industrial,?\s*750)\b/i.test(cleaned)) {
+  if (
+    /^(?:retirada|na loja|av\.?\s+industrial,?\s*750|r(?:ua|\.)?\s+marina,?\s*474)\b/i.test(
+      cleaned
+    )
+  ) {
     return '';
   }
   return cleaned;

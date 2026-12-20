@@ -1311,6 +1311,152 @@ export function isCompleteDeliveryAddress(text: string): boolean {
   );
 }
 
+export type PartialDeliveryAddressInspection =
+  | { status: 'empty' }
+  | { status: 'complete'; formatted: string }
+  | { status: 'missing_neighborhood'; formatted: string }
+  | { status: 'missing_number_and_neighborhood'; formatted: string };
+
+function formatStreetAndNumberDisplay(raw: string): string {
+  const trimmed = raw.trim().replace(/\s+/g, ' ');
+  // Normalize "Rua Gustavo Teixeira 74" -> "Rua Gustavo Teixeira, 74" for friendly display
+  if (!trimmed.includes(',')) {
+    const m = /^(.+\S)\s+(\d{1,5}[a-z]?)$/i.exec(trimmed);
+    if (m) return `${m[1]}, ${m[2]}`;
+  }
+  return trimmed;
+}
+
+export function inspectPartialDeliveryAddress(
+  address?: string | null
+): PartialDeliveryAddressInspection {
+  const trimmed = address?.trim() ?? '';
+  if (!trimmed) return { status: 'empty' };
+  if (isCompleteDeliveryAddress(trimmed)) {
+    return { status: 'complete', formatted: trimmed };
+  }
+  const extracted = extractAddressFromText(trimmed);
+  if (extracted && extracted === trimmed) {
+    return {
+      status: 'missing_neighborhood',
+      formatted: formatStreetAndNumberDisplay(trimmed),
+    };
+  }
+  return {
+    status: 'missing_number_and_neighborhood',
+    formatted: trimmed,
+  };
+}
+
+const NON_ADDRESS_FOLLOWUP_TOKENS =
+  /\b(?:pode\s+fechar|podemos\s+fechar|fechar|pagar|pagamento|pix|cartao|mercado\s+pago|dinheiro|confirmo|confirmar|atendente|humano|cardapio|menu|sabores|empanadas?|combos?|coca|vinhos?|quero|adicione|acrescente|tira|remova|troca|sem\s+(?!numero\b|saida\b)|com\s+(?!portaria\b|acesso\b|entrada\b)|alergic|separad|embrulh|molho|assad|obs|observacao|quanto|quais|qual|como|onde|entrega\s+gratis)\b/i;
+
+/**
+ * Detecta quando o cliente informou apenas o logradouro sem o número do imóvel
+ * durante a coleta de endereço (ex.: "Rua Gustavo Teixeira" ou "Entregar na Av. Dom Pedro II").
+ */
+export function extractStreetWithoutNumber(text: string): string | null {
+  if (!text) return null;
+  const trimmed = text.trim().replace(/[.!?]+$/, '').trim();
+  if (!trimmed || trimmed.includes('\n')) return null;
+  const norm = normalize(trimmed);
+  if (NON_ADDRESS_FOLLOWUP_TOKENS.test(norm)) return null;
+  // Rejeita CEP ou complementos soltos sem número
+  if (/\b(?:cep|apto|apt|ap|apartamento|bloco|torre|condominio)\b/i.test(norm)) {
+    return null;
+  }
+
+  const m =
+    /^(?:entregar\s+(?:na|no|em)\s+|endereco(?:\s+de\s+entrega)?(?:\s+e)?:\s*|manda\s+(?:na|no|em)\s+)?((?:rua|r\.|avenida|av\.|alameda|al\.|travessa|tv\.|rodovia|rod\.|estrada)\s+[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ\s.'-]{2,65})$/i.exec(
+      trimmed
+    );
+  if (!m?.[1]) return null;
+  return m[1].replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Combina de forma segura uma resposta complementar (bairro, número + bairro, ou só número)
+ * com um endereço parcial previamente informado no rascunho.
+ */
+export function tryCompletePartialDeliveryAddress(
+  partialAddress: string,
+  followUpText: string
+): { address: string; complete: boolean } | null {
+  const base = partialAddress?.trim();
+  const rawFollow = followUpText?.trim().replace(/[.!]+$/, '').trim();
+  if (!base || !rawFollow || rawFollow.includes('\n')) return null;
+  if (rawFollow.includes('?')) return null;
+
+  const normFollow = normalize(rawFollow);
+  if (!normFollow || NON_ADDRESS_FOLLOWUP_TOKENS.test(normFollow)) return null;
+  if (
+    /^(?:oi|ola|opa|bom\s+dia|boa\s+tarde|boa\s+noite|sim|nao|ok|certo|beleza|obrigad[oa]|valeu|entrega|retirada)$/i.test(
+      normFollow
+    )
+  ) {
+    return null;
+  }
+
+  const inspection = inspectPartialDeliveryAddress(base);
+
+  if (inspection.status === 'missing_neighborhood') {
+    // O cliente já informou Rua + Número (ex.: "Rua Gustavo Teixeira 74") e agora enviou o Bairro
+    const cleanedNeighborhood = rawFollow
+      .replace(
+        /^(?:meu\s+bairro\s+[eé]\s+|fica\s+no(?:\s+bairro)?\s+|[eé]\s+no(?:\s+bairro)?\s+|bairro\s*:\s*)/i,
+        ''
+      )
+      .trim();
+    if (
+      !cleanedNeighborhood ||
+      cleanedNeighborhood.length < 3 ||
+      cleanedNeighborhood.length > 60 ||
+      /^\d/.test(cleanedNeighborhood)
+    ) {
+      return null;
+    }
+    const wordCount = cleanedNeighborhood.split(/\s+/).length;
+    if (wordCount > 8) return null;
+
+    const candidate = `${base} - ${cleanedNeighborhood}`;
+    if (isCompleteDeliveryAddress(candidate)) {
+      return { address: candidate, complete: true };
+    }
+    return null;
+  }
+
+  if (inspection.status === 'missing_number_and_neighborhood') {
+    // 1) Cliente enviou apenas o número (ex.: "74" ou "nº 74")
+    const onlyNum = /^(?:n[º°.]?\s*|numero\s*:?\s*)?(\d{1,5}[a-z]?)$/i.exec(
+      rawFollow
+    );
+    if (onlyNum?.[1]) {
+      const candidate = `${base}, ${onlyNum[1]}`;
+      if (extractAddressFromText(candidate) === candidate) {
+        return { address: candidate, complete: false };
+      }
+      return null;
+    }
+
+    // 2) Cliente enviou número + bairro na mesma mensagem (ex.: "74, Campestre" ou "nº 74 - Campestre")
+    const numAndLoc =
+      /^(?:n[º°.]?\s*|numero\s*:?\s*)?(\d{1,5}[a-z]?)\s*(?:[,;-]\s*|\s+)(.+)$/i.exec(
+        rawFollow
+      );
+    if (numAndLoc?.[1] && numAndLoc[2]) {
+      const rest = numAndLoc[2].replace(/^bairro\s*:\s*/i, '').trim();
+      if (rest.length >= 3 && rest.length <= 60) {
+        const candidate = `${base}, ${numAndLoc[1]} - ${rest}`;
+        if (isCompleteDeliveryAddress(candidate)) {
+          return { address: candidate, complete: true };
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
 /**
  * 4. Identifica se o cliente confirmou o endereço anterior cadastrado.
  * Ex: "sim", "no mesmo", "pode ser", "isso", "pode entregar aí", "confirmo"

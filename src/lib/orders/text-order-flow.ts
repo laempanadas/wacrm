@@ -17,6 +17,7 @@ import {
 import { isSiteOrderMessage } from './site-order-parser';
 import {
   DELIVERY_PAYMENT_POLICY_SHORT,
+  STORE_PICKUP_ADDRESS,
   buildSafePaymentMessageBody,
 } from './delivery-templates';
 import { createOrderWithMercadoPago } from './create-order-with-mercado-pago';
@@ -204,7 +205,7 @@ function isGreetingOrNewOrderOpening(text: string): boolean {
     .trim();
   if (!norm) return false;
   if (
-    /^(?:oi|ola|opa|bom\s+dia|boa\s+tarde|boa\s+noite)(?:[,!.\s]+(?:tudo\s+bem|td\s+bem))?[.!]*$/.test(
+    /^(?:oi|ola|opa|bom\s+dia|boa\s+tarde|boa\s+noite|tudo\s+bem|td\s+bem|tb(?:\s+com\s+(?:vcs?|voces))?)(?:[,!.\s]+(?:tudo\s+bem|td\s+bem|com\s+(?:vcs?|voces)))*[.!?]*$/.test(
       norm
     )
   ) {
@@ -1006,7 +1007,7 @@ export async function processFreeTextOrderInbound(
       const itemsList = orderSummary(draft);
       const modalLine =
         resolvedDeliveryKind === 'retirada'
-          ? '🛍️ *Modalidade:* Retirada na loja (Av. Industrial, 750)'
+          ? `🛍️ *Modalidade:* Retirada na loja (${STORE_PICKUP_ADDRESS})`
           : `🚚 *Entrega:* GRÁTIS\n📍 *Endereço:* ${draft.deliveryAddress}`;
       const awaitingKitchenMsg =
         `✅ *Pedido anotado!*\n` +
