@@ -29,6 +29,13 @@ import { PEDIDO_EMPANADAS_FLOW } from './pedido-empanadas-flow';
 import { loadOrderCatalog } from '@/lib/orders/order-catalog';
 import { loadUnavailableMenuEntries } from '@/lib/orders/unavailable-menu';
 import { productNameFromCardapio } from '@/lib/cardapio/product-names';
+import { findOfficialCatalogMetadata } from '@/lib/cardapio/unified-catalog';
+import {
+  formatStorePausedCustomerNotice,
+  isMetaCartOpen,
+  isWhatsAppOrderingOpen,
+  loadMenuStoreSettings,
+} from '@/lib/cardapio/store-settings';
 import {
   DELIVERY_PAYMENT_POLICY_SHORT,
   buildSafePaymentMessageBody,
@@ -1749,39 +1756,53 @@ async function startNewRun(
 ): Promise<DispatchInboundResult> {
   let seedVars: Record<string, unknown> = {};
   let catalogError: string | null = null;
+  let storePausedNotice: string | undefined;
   if (input.message.kind === 'catalog_order') {
-    try {
-      const grounded = groundCatalogOrder(
-        input.message.items,
-        await loadOrderCatalog(db, input.accountId),
-        input.message.notes
-      );
-      const summary = grounded.items
-        .map(
-          (it) =>
-            `• ${it.quantity}x ${it.title} — ${formatBRLNumber(it.quantity * it.unitPrice)}`
-        )
-        .join('\n');
-      seedVars = {
-        catalog_order_version: 1,
-        itens: grounded.items,
-        itens_lista: summary,
-        itens_texto: summary,
-        total: grounded.total,
-        total_formatado: formatBRLNumber(grounded.total),
-        observacoes: 'Nenhuma',
-        catalog_inbound: input.message,
-      };
-      if (!hasGroundedCatalogOrder(seedVars))
-        throw new Error(
-          'Pedido com valores fora dos limites monetários seguros.'
-        );
-    } catch (error) {
-      catalogError = error instanceof Error ? error.message : String(error);
+    const storeSettings = await loadMenuStoreSettings(db, input.accountId);
+    if (
+      !isWhatsAppOrderingOpen(storeSettings) ||
+      !isMetaCartOpen(storeSettings)
+    ) {
+      catalogError = 'Pedidos pausados temporariamente no CRM.';
+      storePausedNotice = formatStorePausedCustomerNotice(storeSettings);
       seedVars = {
         catalog_inbound: input.message,
         catalog_error: catalogError,
       };
+    } else {
+      try {
+        const grounded = groundCatalogOrder(
+          input.message.items,
+          await loadOrderCatalog(db, input.accountId),
+          input.message.notes
+        );
+        const summary = grounded.items
+          .map(
+            (it) =>
+              `• ${it.quantity}x ${it.title} — ${formatBRLNumber(it.quantity * it.unitPrice)}`
+          )
+          .join('\n');
+        seedVars = {
+          catalog_order_version: 1,
+          itens: grounded.items,
+          itens_lista: summary,
+          itens_texto: summary,
+          total: grounded.total,
+          total_formatado: formatBRLNumber(grounded.total),
+          observacoes: 'Nenhuma',
+          catalog_inbound: input.message,
+        };
+        if (!hasGroundedCatalogOrder(seedVars))
+          throw new Error(
+            'Pedido com valores fora dos limites monetários seguros.'
+          );
+      } catch (error) {
+        catalogError = error instanceof Error ? error.message : String(error);
+        seedVars = {
+          catalog_inbound: input.message,
+          catalog_error: catalogError,
+        };
+      }
     }
     // The WhatsApp profile name, so the flow doesn't have to ask for it.
     const { data: contact } = await db
@@ -1830,8 +1851,8 @@ async function startNewRun(
   if (!inserted) return { consumed: true, outcome: 'handed_off' };
   const run = inserted as FlowRunRow;
   if (catalogError) {
-    let customNotice: string | undefined;
-    if (input.message.kind === 'catalog_order') {
+    let customNotice: string | undefined = storePausedNotice;
+    if (!customNotice && input.message.kind === 'catalog_order') {
       try {
         const unavailable = await loadUnavailableMenuEntries(
           db,
@@ -1841,6 +1862,7 @@ async function startNewRun(
         for (const line of input.message.items) {
           const resolvedName = (
             line.name ??
+            findOfficialCatalogMetadata(null, line.retailer_id)?.name ??
             productNameFromCardapio(line.retailer_id) ??
             line.retailer_id
           )
@@ -1850,13 +1872,23 @@ async function startNewRun(
             .trim()
             .toLocaleLowerCase('pt-BR')
             .replace(/\s+/g, '');
-          const hit = unavailable.find(
-            (u) =>
+          const hit = unavailable.find((u) => {
+            const uSkuNorm = u.sku
+              ? u.sku.trim().toLocaleLowerCase('pt-BR').replace(/\s+/g, '')
+              : '';
+            const officialSkuNorm =
+              findOfficialCatalogMetadata(u.nome)?.sku
+                ?.toLocaleLowerCase('pt-BR')
+                .replace(/\s+/g, '') ?? '';
+            return (
               u.id.toLocaleLowerCase('pt-BR').replace(/\s+/g, '') === skuNorm ||
+              (uSkuNorm !== '' && uSkuNorm === skuNorm) ||
+              (officialSkuNorm !== '' && officialSkuNorm === skuNorm) ||
               [u.nome, ...u.aliases].some(
                 (a) => a.trim().toLocaleLowerCase('pt-BR') === resolvedName
               )
-          );
+            );
+          });
           if (hit) pausedNames.push(hit.nome);
         }
         if (pausedNames.length > 0) {

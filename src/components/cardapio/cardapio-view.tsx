@@ -18,6 +18,11 @@ import {
   Link2,
   CheckCircle2,
   Globe,
+  PauseCircle,
+  PlayCircle,
+  ShoppingBag,
+  Store,
+  Bot,
 } from 'lucide-react';
 import {
   Card,
@@ -52,6 +57,11 @@ import {
   inferComboFlavorsFromName,
   parseAliasesInput,
 } from '@/lib/cardapio/unified-catalog';
+import {
+  DEFAULT_MENU_STORE_SETTINGS,
+  DEFAULT_STORE_PAUSE_MESSAGE,
+  type MenuStoreSettings,
+} from '@/lib/cardapio/store-settings';
 import {
   MEDIA_MAX_BYTES_BY_KIND,
   uploadAccountMedia,
@@ -89,10 +99,26 @@ export function CardapioView() {
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  // Meta Catalog Integration State
+  // Store & Omnichannel Pause Control State
+  const [storeSettings, setStoreSettings] = useState<MenuStoreSettings>({
+    ...DEFAULT_MENU_STORE_SETTINGS,
+  });
+  const [pauseReasonDraft, setPauseReasonDraft] = useState('');
+  const [updatingStore, setUpdatingStore] = useState(false);
+  const [bulkCategoryUpdating, setBulkCategoryUpdating] = useState<
+    string | null
+  >(null);
+
+  // Meta Catalog & Commerce Settings Integration State
   const [metaCatalogId, setMetaCatalogId] = useState('');
   const [metaCatalogName, setMetaCatalogName] = useState<string | null>(null);
   const [metaStatusReason, setMetaStatusReason] = useState<string | null>(null);
+  const [metaLiveCartEnabled, setMetaLiveCartEnabled] = useState<
+    boolean | null
+  >(null);
+  const [metaLiveCatalogVisible, setMetaLiveCatalogVisible] = useState<
+    boolean | null
+  >(null);
   const [metaSyncing, setMetaSyncing] = useState(false);
   const [accountId, setAccountId] = useState<string | null>(null);
 
@@ -119,6 +145,51 @@ export function CardapioView() {
   const [newAliasesText, setNewAliasesText] = useState('');
   const [newComboFlavorsCount, setNewComboFlavorsCount] = useState('0');
 
+  const applyIncomingStoreSettings = useCallback(
+    (incoming?: Partial<MenuStoreSettings> | null) => {
+      if (!incoming || typeof incoming !== 'object') return;
+      setStoreSettings((prev) => {
+        const next: MenuStoreSettings = {
+          is_store_open:
+            typeof incoming.is_store_open === 'boolean'
+              ? incoming.is_store_open
+              : prev.is_store_open,
+          pause_reason:
+            incoming.pause_reason !== undefined
+              ? incoming.pause_reason ?? null
+              : prev.pause_reason,
+          site_enabled:
+            typeof incoming.site_enabled === 'boolean'
+              ? incoming.site_enabled
+              : prev.site_enabled,
+          meta_catalog_visible:
+            typeof incoming.meta_catalog_visible === 'boolean'
+              ? incoming.meta_catalog_visible
+              : prev.meta_catalog_visible,
+          meta_cart_enabled:
+            typeof incoming.meta_cart_enabled === 'boolean'
+              ? incoming.meta_cart_enabled
+              : prev.meta_cart_enabled,
+          whatsapp_orders_enabled:
+            typeof incoming.whatsapp_orders_enabled === 'boolean'
+              ? incoming.whatsapp_orders_enabled
+              : prev.whatsapp_orders_enabled,
+          paused_at:
+            incoming.paused_at !== undefined
+              ? incoming.paused_at ?? null
+              : prev.paused_at,
+          schema_ready:
+            typeof incoming.schema_ready === 'boolean'
+              ? incoming.schema_ready
+              : prev.schema_ready,
+        };
+        setPauseReasonDraft(next.pause_reason ?? '');
+        return next;
+      });
+    },
+    []
+  );
+
   const fetchMenu = useCallback(async () => {
     try {
       setLoading(true);
@@ -133,6 +204,9 @@ export function CardapioView() {
       }
       const data = await res.json();
       setItems(Array.isArray(data.items) ? data.items : []);
+      if (data.storeSettings) {
+        applyIncomingStoreSettings(data.storeSettings);
+      }
     } catch (err) {
       setError(
         err instanceof Error
@@ -142,7 +216,7 @@ export function CardapioView() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [applyIncomingStoreSettings]);
 
   const fetchMetaCatalogInfo = useCallback(async () => {
     try {
@@ -159,10 +233,21 @@ export function CardapioView() {
       if (typeof data.reason === 'string') {
         setMetaStatusReason(data.reason);
       }
+      if (data.commerceSettings) {
+        if (typeof data.commerceSettings.isCartEnabled === 'boolean') {
+          setMetaLiveCartEnabled(data.commerceSettings.isCartEnabled);
+        }
+        if (typeof data.commerceSettings.isCatalogVisible === 'boolean') {
+          setMetaLiveCatalogVisible(data.commerceSettings.isCatalogVisible);
+        }
+      }
+      if (data.storeSettings) {
+        applyIncomingStoreSettings(data.storeSettings);
+      }
     } catch {
       // Silencioso: a tela do cardápio continua funcionando mesmo sem WABA conectada
     }
-  }, []);
+  }, [applyIncomingStoreSettings]);
 
   useEffect(() => {
     void fetchMenu();
@@ -177,6 +262,178 @@ export function CardapioView() {
         .filter(Boolean),
     [items, editingItem]
   );
+
+  const totalItemsCount = items.length;
+  const totalAvailableCount = useMemo(
+    () => items.filter((i) => i.is_available).length,
+    [items]
+  );
+
+  async function handleUpdateStoreControls(
+    patch: Partial<
+      Pick<
+        MenuStoreSettings,
+        | 'is_store_open'
+        | 'pause_reason'
+        | 'site_enabled'
+        | 'meta_catalog_visible'
+        | 'meta_cart_enabled'
+        | 'whatsapp_orders_enabled'
+      >
+    > & { also_pause_all_items?: boolean },
+    successMessage: string
+  ) {
+    const previous = storeSettings;
+    setStoreSettings((curr) => ({
+      ...curr,
+      ...patch,
+      pause_reason:
+        patch.pause_reason !== undefined
+          ? patch.pause_reason ?? null
+          : curr.pause_reason,
+    }));
+    setUpdatingStore(true);
+
+    try {
+      const res = await fetch('/api/menu/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'update_store_settings',
+          ...patch,
+          catalogId: metaCatalogId.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          data.error || 'Falha ao atualizar controle geral da loja.'
+        );
+      }
+
+      if (data.storeSettings) {
+        applyIncomingStoreSettings(data.storeSettings);
+      }
+      if (Array.isArray(data.items)) {
+        setItems(data.items);
+      }
+      if (data.commerceSettings) {
+        if (typeof data.commerceSettings.isCartEnabled === 'boolean') {
+          setMetaLiveCartEnabled(data.commerceSettings.isCartEnabled);
+        }
+        if (typeof data.commerceSettings.isCatalogVisible === 'boolean') {
+          setMetaLiveCatalogVisible(data.commerceSettings.isCatalogVisible);
+        }
+      }
+
+      if (data.warning) {
+        toast.warning(data.warning);
+      } else {
+        toast.success(successMessage);
+      }
+    } catch (err) {
+      setStoreSettings(previous);
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao atualizar controle dos canais.'
+      );
+    } finally {
+      setUpdatingStore(false);
+    }
+  }
+
+  async function handleToggleGlobalStorePause() {
+    const nextOpen = !storeSettings.is_store_open;
+    if (!nextOpen) {
+      const reason =
+        pauseReasonDraft.trim() || DEFAULT_STORE_PAUSE_MESSAGE;
+      await handleUpdateStoreControls(
+        {
+          is_store_open: false,
+          pause_reason: reason,
+          // Se a migration 053 ainda não tiver sido aplicada no Supabase,
+          // também pausa todos os itens em menu_items como proteção imediata.
+          also_pause_all_items: !storeSettings.schema_ready,
+        },
+        'Loja pausada em todos os canais (Site, Carrinho/Catálogo Meta e Robô/IA)!'
+      );
+    } else {
+      await handleUpdateStoreControls(
+        {
+          is_store_open: true,
+          site_enabled: true,
+          meta_cart_enabled: true,
+          meta_catalog_visible: true,
+          whatsapp_orders_enabled: true,
+        },
+        'Loja reaberta! Site, Catálogo/Carrinho Meta e Robô/IA voltaram a receber pedidos.'
+      );
+    }
+  }
+
+  async function handleBulkItemsAvailability(
+    isAvailable: boolean,
+    category?: string
+  ) {
+    const lockKey = category ?? '__ALL__';
+    setBulkCategoryUpdating(lockKey);
+    const previousItems = items;
+
+    setItems((prev) =>
+      prev.map((item) =>
+        !category || item.category === category
+          ? { ...item, is_available: isAvailable }
+          : item
+      )
+    );
+
+    try {
+      const res = await fetch('/api/menu/bulk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'set_items_availability',
+          is_available: isAvailable,
+          ...(category ? { category } : {}),
+          catalogId: metaCatalogId.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          data.error || 'Falha ao atualizar disponibilidade em lote.'
+        );
+      }
+
+      if (Array.isArray(data.items)) {
+        setItems(data.items);
+      }
+
+      if (category) {
+        toast.success(
+          isAvailable
+            ? `Categoria "${category}" ativada no WhatsApp, Site e Meta!`
+            : `Categoria "${category}" pausada no WhatsApp, Site e Meta!`
+        );
+      } else {
+        toast.success(
+          isAvailable
+            ? `Todos os ${data.updatedCount ?? items.length} itens foram ativados nos 3 canais!`
+            : `Todos os ${data.updatedCount ?? items.length} itens foram pausados nos 3 canais!`
+        );
+      }
+    } catch (err) {
+      setItems(previousItems);
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao atualizar itens em lote.'
+      );
+    } finally {
+      setBulkCategoryUpdating(null);
+    }
+  }
 
   function handleOpenCreate() {
     setEditingItem(null);
@@ -254,7 +511,6 @@ export function CardapioView() {
       try {
         uploaded = await uploadAccountMedia('menu-media', file);
       } catch {
-        // Fallback automático caso a migration 052 ainda não tenha criado o bucket `menu-media`
         uploaded = await uploadAccountMedia('flow-media', file);
       }
       setNewImageUrl(uploaded.publicUrl);
@@ -481,17 +737,26 @@ export function CardapioView() {
       });
       const data = await res.json().catch(() => ({}));
 
+      if (data.commerceSettings) {
+        if (typeof data.commerceSettings.isCartEnabled === 'boolean') {
+          setMetaLiveCartEnabled(data.commerceSettings.isCartEnabled);
+        }
+        if (typeof data.commerceSettings.isCatalogVisible === 'boolean') {
+          setMetaLiveCatalogVisible(data.commerceSettings.isCatalogVisible);
+        }
+      }
+
       if (data.synced) {
         if (data.catalogId) setMetaCatalogId(data.catalogId);
         setMetaStatusReason('ok');
         toast.success(
-          `Catálogo Meta sincronizado com sucesso (${data.itemCount} produtos enviados)!`
+          `Catálogo e Carrinho Meta sincronizados (${data.itemCount} produtos enviados)!`
         );
         void fetchMenu();
       } else {
         toast.warning(
           data.error ||
-            'Sincronização via API pendente. Você também pode usar a URL de Feed CSV automático no Gerenciador de Comércio da Meta.'
+            'Sincronização via API pendente. Informe o ID do Catálogo Meta ou use a URL de Feed CSV automático no Meta Commerce Manager.'
         );
       }
     } catch {
@@ -563,17 +828,24 @@ export function CardapioView() {
     window.open(`https://wa.me/?text=${text}`, '_blank', 'noopener');
   }
 
+  const isStoreOpen = storeSettings.is_store_open;
+  const effectiveSiteOpen = isStoreOpen && storeSettings.site_enabled;
+  const effectiveMetaCartOpen = isStoreOpen && storeSettings.meta_cart_enabled;
+  const effectiveWhatsAppOpen =
+    isStoreOpen && storeSettings.whatsapp_orders_enabled;
+
   return (
     <div className="space-y-6">
       {/* Cabeçalho */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-foreground text-2xl font-bold">
-            Cardápio Unificado
+            Cardápio & Controle Omnichannel
           </h1>
           <p className="text-muted-foreground mt-1 text-sm">
-            Fonte única da verdade: alterações aqui atualizam automaticamente o
-            Robô/IA do WhatsApp, o Site e o Catálogo da Meta.
+            Controle total no CRM: pause a loja toda, canais específicos,
+            categorias inteiras ou sabores individuais (WhatsApp/IA + Site +
+            Meta).
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -600,37 +872,280 @@ export function CardapioView() {
         </div>
       </div>
 
-      {/* Painel de Sincronização Omnichannel (WhatsApp + Site + Meta) */}
-      <Card className="border-primary/20 bg-muted/20">
-        <CardContent className="p-4">
+      {/* Central de Controle Geral: Loja Aberta / Pausar Tudo + Canais + Meta */}
+      <Card
+        className={
+          isStoreOpen
+            ? 'border-emerald-500/30 bg-emerald-500/5'
+            : 'border-destructive/40 bg-destructive/5'
+        }
+      >
+        <CardContent className="p-4 space-y-4">
+          {/* Linha 1: Status Geral da Loja + Botão 1-Clique Pausar Tudo / Reabrir */}
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="secondary" className="gap-1">
-                  <CheckCircle2 className="h-3 w-3 text-emerald-600" />
-                  WhatsApp & IA: Tempo real
-                </Badge>
-                <Badge variant="secondary" className="gap-1">
-                  <Globe className="h-3 w-3 text-blue-600" />
-                  Site laempanadas.com.br: Automático
-                </Badge>
                 <Badge
-                  variant={metaCatalogId ? 'secondary' : 'outline'}
-                  className="gap-1"
+                  variant={isStoreOpen ? 'secondary' : 'destructive'}
+                  className="gap-1.5 px-2.5 py-0.5 text-xs font-semibold"
                 >
-                  <RefreshCw className="h-3 w-3 text-primary" />
-                  {metaCatalogId
-                    ? `Catálogo Meta: ${metaCatalogName || metaCatalogId}`
-                    : metaStatusReason === 'no_whatsapp_config'
-                      ? 'Catálogo Meta: Conecte WABA ou use Feed CSV'
-                      : 'Catálogo Meta: Informe ID ou use Feed CSV'}
+                  <span
+                    className={`inline-block h-2 w-2 rounded-full ${
+                      isStoreOpen
+                        ? 'bg-emerald-500 animate-pulse'
+                        : 'bg-white'
+                    }`}
+                  />
+                  {isStoreOpen
+                    ? 'Loja Aberta (Recebendo Pedidos)'
+                    : 'Loja Pausada (Todos os Canais Bloqueados)'}
+                </Badge>
+                <Badge variant="outline" className="text-xs">
+                  {totalAvailableCount}/{totalItemsCount} produtos ativos no
+                  estoque
                 </Badge>
               </div>
               <p className="text-muted-foreground text-xs">
-                Pausou ou editou um produto abaixo? O site bloqueia o item como{' '}
-                <strong>Esgotado hoje</strong>, o robô sugere outros sabores e a
-                Meta atualiza o estoque.
+                {isStoreOpen
+                  ? 'Ao clicar em "Pausar Tudo", o CRM bloqueia novos pedidos no Site, desativa o Carrinho da Meta (marcando o catálogo como sem estoque) e avisa automaticamente no Robô/IA, preservando os sabores que já estavam esgotados.'
+                  : `Motivo ativo exibido aos clientes: "${storeSettings.pause_reason || DEFAULT_STORE_PAUSE_MESSAGE}"`}
               </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <Button
+                type="button"
+                variant={isStoreOpen ? 'destructive' : 'default'}
+                onClick={() => void handleToggleGlobalStorePause()}
+                disabled={updatingStore || loading}
+                className={
+                  isStoreOpen
+                    ? 'gap-2 font-semibold shadow-sm'
+                    : 'gap-2 font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'
+                }
+              >
+                {updatingStore ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : isStoreOpen ? (
+                  <PauseCircle className="h-4 w-4" />
+                ) : (
+                  <PlayCircle className="h-4 w-4" />
+                )}
+                {isStoreOpen
+                  ? 'Pausar Tudo (Loja)'
+                  : 'Reabrir Loja (Todos os Canais)'}
+              </Button>
+            </div>
+          </div>
+
+          {/* Linha 2: Mensagem de Pausa Customizável */}
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <Label
+              htmlFor="store-pause-reason"
+              className="text-xs font-medium shrink-0 text-muted-foreground"
+            >
+              Aviso quando pausado:
+            </Label>
+            <Input
+              id="store-pause-reason"
+              placeholder="Ex: Forno lotado! Voltamos em 30 minutos. / Encerramos por hoje, até amanhã às 18h!"
+              value={pauseReasonDraft}
+              onChange={(e) => setPauseReasonDraft(e.target.value)}
+              className="h-8 text-xs bg-background flex-1"
+            />
+            {pauseReasonDraft.trim() !==
+              (storeSettings.pause_reason ?? '').trim() && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 text-xs shrink-0"
+                disabled={updatingStore}
+                onClick={() =>
+                  void handleUpdateStoreControls(
+                    { pause_reason: pauseReasonDraft.trim() || null },
+                    'Mensagem de pausa atualizada!'
+                  )
+                }
+              >
+                Salvar aviso
+              </Button>
+            )}
+          </div>
+
+          {/* Linha 3: Controles Individuais por Canal (Site, Carrinho Meta, Vitrine Meta, Robô/IA) */}
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4 pt-1">
+            {/* Canal 1: Site */}
+            <div className="flex items-center justify-between rounded-lg border border-border/70 bg-background/80 px-3 py-2">
+              <div className="min-w-0 pr-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                  <Globe className="h-3.5 w-3.5 text-blue-600 shrink-0" />
+                  <span className="truncate">Site laempanadas.com.br</span>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  {effectiveSiteOpen
+                    ? 'Aberto para pedidos'
+                    : 'Bloqueado (Loja pausada)'}
+                </p>
+              </div>
+              <Switch
+                checked={effectiveSiteOpen}
+                disabled={updatingStore || !isStoreOpen}
+                onCheckedChange={(checked) =>
+                  void handleUpdateStoreControls(
+                    { site_enabled: checked },
+                    checked
+                      ? 'Pedidos pelo Site ativados!'
+                      : 'Pedidos pelo Site pausados!'
+                  )
+                }
+                aria-label="Alternar pedidos no Site"
+              />
+            </div>
+
+            {/* Canal 2: Carrinho Nativo Meta */}
+            <div className="flex items-center justify-between rounded-lg border border-border/70 bg-background/80 px-3 py-2">
+              <div className="min-w-0 pr-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                  <ShoppingBag className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                  <span className="truncate">Carrinho Meta (WhatsApp)</span>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  {effectiveMetaCartOpen
+                    ? 'Clientes podem enviar sacola'
+                    : 'Sacola bloqueada + sem estoque'}
+                  {metaLiveCartEnabled !== null
+                    ? ` (Meta: ${metaLiveCartEnabled ? 'ON' : 'OFF'})`
+                    : ''}
+                </p>
+              </div>
+              <Switch
+                checked={effectiveMetaCartOpen}
+                disabled={updatingStore || !isStoreOpen}
+                onCheckedChange={(checked) =>
+                  void handleUpdateStoreControls(
+                    { meta_cart_enabled: checked },
+                    checked
+                      ? 'Carrinho da Meta ativado no WhatsApp!'
+                      : 'Carrinho da Meta pausado no WhatsApp!'
+                  )
+                }
+                aria-label="Alternar Carrinho da Meta no WhatsApp"
+              />
+            </div>
+
+            {/* Canal 3: Vitrine do Catálogo no Perfil WhatsApp */}
+            <div className="flex items-center justify-between rounded-lg border border-border/70 bg-background/80 px-3 py-2">
+              <div className="min-w-0 pr-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                  <Store className="h-3.5 w-3.5 text-primary shrink-0" />
+                  <span className="truncate">Vitrine Catálogo Meta</span>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  {storeSettings.meta_catalog_visible
+                    ? 'Visível no perfil WhatsApp'
+                    : 'Oculta no perfil WhatsApp'}
+                  {metaLiveCatalogVisible !== null
+                    ? ` (Meta: ${metaLiveCatalogVisible ? 'ON' : 'OFF'})`
+                    : ''}
+                </p>
+              </div>
+              <Switch
+                checked={storeSettings.meta_catalog_visible}
+                disabled={updatingStore}
+                onCheckedChange={(checked) =>
+                  void handleUpdateStoreControls(
+                    { meta_catalog_visible: checked },
+                    checked
+                      ? 'Vitrine do catálogo exibida no WhatsApp!'
+                      : 'Vitrine do catálogo ocultada no WhatsApp!'
+                  )
+                }
+                aria-label="Alternar visibilidade da vitrine do catálogo Meta"
+              />
+            </div>
+
+            {/* Canal 4: Robô & IA no WhatsApp */}
+            <div className="flex items-center justify-between rounded-lg border border-border/70 bg-background/80 px-3 py-2">
+              <div className="min-w-0 pr-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                  <Bot className="h-3.5 w-3.5 text-purple-600 shrink-0" />
+                  <span className="truncate">Robô & IA (Texto Livre)</span>
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  {effectiveWhatsAppOpen
+                    ? 'Aceitando novos pedidos'
+                    : 'Responde aviso de pausa'}
+                </p>
+              </div>
+              <Switch
+                checked={effectiveWhatsAppOpen}
+                disabled={updatingStore || !isStoreOpen}
+                onCheckedChange={(checked) =>
+                  void handleUpdateStoreControls(
+                    { whatsapp_orders_enabled: checked },
+                    checked
+                      ? 'Novos pedidos no Robô/IA ativados!'
+                      : 'Novos pedidos no Robô/IA pausados!'
+                  )
+                }
+                aria-label="Alternar novos pedidos no Robô e IA do WhatsApp"
+              />
+            </div>
+          </div>
+
+          {/* Linha 4: Estoque em Lote + Sincronização Catálogo Meta & Links Públicos */}
+          <div className="flex flex-col gap-3 border-t border-border/60 pt-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 gap-1.5 text-xs"
+                disabled={
+                  bulkCategoryUpdating !== null ||
+                  items.length === 0 ||
+                  totalAvailableCount === 0
+                }
+                onClick={() => void handleBulkItemsAvailability(false)}
+              >
+                {bulkCategoryUpdating === '__ALL__' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <PauseCircle className="h-3.5 w-3.5 text-destructive" />
+                )}
+                Pausar Todos os Itens
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 gap-1.5 text-xs"
+                disabled={
+                  bulkCategoryUpdating !== null ||
+                  items.length === 0 ||
+                  totalAvailableCount === totalItemsCount
+                }
+                onClick={() => void handleBulkItemsAvailability(true)}
+              >
+                {bulkCategoryUpdating === '__ALL__' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                )}
+                Ativar Todos os Itens
+              </Button>
+              <Badge
+                variant={metaCatalogId ? 'secondary' : 'outline'}
+                className="gap-1 text-[11px]"
+              >
+                <RefreshCw className="h-3 w-3 text-primary" />
+                {metaCatalogId
+                  ? `Catálogo Meta: ${metaCatalogName || metaCatalogId}`
+                  : metaStatusReason === 'no_whatsapp_config'
+                    ? 'Meta: Conecte WABA ou use Feed CSV'
+                    : 'Meta: Informe ID do Catálogo ou use Feed CSV'}
+              </Badge>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -680,6 +1195,20 @@ export function CardapioView() {
               </Button>
             </div>
           </div>
+
+          {!storeSettings.schema_ready && (
+            <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>
+                Para persistir o modo Loja Aberta/Pausada separadamente do
+                estoque individual e os SKUs no banco, execute{' '}
+                <code className="font-mono">
+                  docs/deploy-052-053-cardapio.sql
+                </code>{' '}
+                no SQL Editor do Supabase.
+              </span>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -726,18 +1255,49 @@ export function CardapioView() {
             const availableCount = group.items.filter(
               (i) => i.is_available
             ).length;
+            const anyAvailable = availableCount > 0;
+            const isCategoryBusy = bulkCategoryUpdating === group.category;
 
             return (
               <Card key={group.category} className="flex flex-col">
                 <CardHeader className="pb-3 border-b border-border/55">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <CardTitle className="flex items-center gap-2 text-lg">
                       <span aria-hidden>{group.emoji}</span>
                       {group.category}
                     </CardTitle>
-                    <Badge variant="outline" className="text-xs">
-                      {availableCount}/{total} disponíveis
-                    </Badge>
+                    <div className="flex items-center gap-2">
+                      <Badge variant="outline" className="text-xs">
+                        {availableCount}/{total} disponíveis
+                      </Badge>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-2 text-xs gap-1"
+                        disabled={bulkCategoryUpdating !== null}
+                        onClick={() =>
+                          void handleBulkItemsAvailability(
+                            !anyAvailable,
+                            group.category
+                          )
+                        }
+                        title={
+                          anyAvailable
+                            ? `Pausar todos os itens de ${group.category}`
+                            : `Ativar todos os itens de ${group.category}`
+                        }
+                      >
+                        {isCategoryBusy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : anyAvailable ? (
+                          <PauseCircle className="h-3.5 w-3.5 text-muted-foreground" />
+                        ) : (
+                          <PlayCircle className="h-3.5 w-3.5 text-emerald-600" />
+                        )}
+                        {anyAvailable ? 'Pausar categoria' : 'Ativar categoria'}
+                      </Button>
+                    </div>
                   </div>
                   {group.subtitle ? (
                     <CardDescription>{group.subtitle}</CardDescription>
@@ -755,7 +1315,7 @@ export function CardapioView() {
                         <li
                           key={item.id}
                           className={`flex items-center justify-between gap-3 p-3.5 transition-colors group ${
-                            item.is_available
+                            item.is_available && isStoreOpen
                               ? 'hover:bg-muted/40'
                               : 'bg-muted/20 opacity-75'
                           }`}
@@ -799,13 +1359,19 @@ export function CardapioView() {
                                 </span>
                                 <Badge
                                   variant={
-                                    item.is_available
-                                      ? 'secondary'
-                                      : 'destructive'
+                                    !item.is_available
+                                      ? 'destructive'
+                                      : isStoreOpen
+                                        ? 'secondary'
+                                        : 'outline'
                                   }
                                   className="text-[10px] px-1.5 py-0 h-4"
                                 >
-                                  {item.is_available ? 'Disponível' : 'Pausado'}
+                                  {!item.is_available
+                                    ? 'Pausado'
+                                    : isStoreOpen
+                                      ? 'Disponível'
+                                      : 'Loja pausada'}
                                 </Badge>
                                 {(item.combo_flavors_count ?? 0) > 0 ? (
                                   <Badge

@@ -14,6 +14,10 @@ import {
   type RawMenuItemRecord,
 } from '@/lib/cardapio/unified-catalog';
 import { syncMenuItemsToMetaCatalog } from '@/lib/cardapio/meta-catalog-sync';
+import {
+  isMetaCartOpen,
+  loadMenuStoreSettings,
+} from '@/lib/cardapio/store-settings';
 
 function getOptionalServiceClient() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -207,9 +211,14 @@ export async function PATCH(
     } else if (resolvedAccountId) {
       const adminDb = getOptionalServiceClient();
       if (adminDb) {
+        const storeSettings = await loadMenuStoreSettings(
+          adminDb,
+          resolvedAccountId
+        );
         const syncRes = await syncMenuItemsToMetaCatalog({
           supabase: adminDb,
           accountId: resolvedAccountId,
+          forceOutOfStock: !isMetaCartOpen(storeSettings),
           items: [updatedItem as RawMenuItemRecord],
           operation: 'UPSERT',
         });

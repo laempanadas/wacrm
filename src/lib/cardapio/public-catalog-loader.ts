@@ -13,6 +13,10 @@
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { RawMenuItemRecord } from './unified-catalog';
+import {
+  loadMenuStoreSettings,
+  type MenuStoreSettings,
+} from './store-settings';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -68,7 +72,11 @@ export async function resolvePublicCatalogAccountId(
 export async function loadPublicMenuRows(options?: {
   accountId?: string | null;
   supabase?: SupabaseClient;
-}): Promise<{ accountId: string; rows: RawMenuItemRecord[] }> {
+}): Promise<{
+  accountId: string;
+  rows: RawMenuItemRecord[];
+  storeSettings: MenuStoreSettings;
+}> {
   const supabase = options?.supabase ?? createServiceClient();
   const accountId = await resolvePublicCatalogAccountId(
     supabase,
@@ -79,12 +87,15 @@ export async function loadPublicMenuRows(options?: {
     throw new Error('Nenhuma conta ativa localizada para o cardápio público.');
   }
 
-  const { data, error } = await supabase
-    .from('menu_items')
-    .select('*')
-    .eq('account_id', accountId)
-    .order('category', { ascending: true })
-    .order('name', { ascending: true });
+  const [{ data, error }, storeSettings] = await Promise.all([
+    supabase
+      .from('menu_items')
+      .select('*')
+      .eq('account_id', accountId)
+      .order('category', { ascending: true })
+      .order('name', { ascending: true }),
+    loadMenuStoreSettings(supabase, accountId),
+  ]);
 
   if (error) {
     throw new Error(`Falha ao carregar itens do cardápio: ${error.message}`);
@@ -94,5 +105,5 @@ export async function loadPublicMenuRows(options?: {
     (row) => !row.archived_at
   );
 
-  return { accountId, rows };
+  return { accountId, rows, storeSettings };
 }

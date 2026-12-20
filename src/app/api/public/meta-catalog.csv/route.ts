@@ -1,15 +1,20 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { loadPublicMenuRows } from '@/lib/cardapio/public-catalog-loader';
+import { isMetaCartOpen } from '@/lib/cardapio/store-settings';
 import { buildMetaCatalogCsv } from '@/lib/cardapio/unified-catalog';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET(request: NextRequest) {
   try {
     const requestedAccountId = request.nextUrl.searchParams.get('account_id');
-    const { rows } = await loadPublicMenuRows({
+    const { rows, storeSettings } = await loadPublicMenuRows({
       accountId: requestedAccountId,
     });
 
-    const csv = buildMetaCatalogCsv(rows);
+    const csv = buildMetaCatalogCsv(rows, undefined, {
+      forceOutOfStock: !isMetaCartOpen(storeSettings),
+    });
 
     return new NextResponse(csv, {
       status: 200,
@@ -17,7 +22,7 @@ export async function GET(request: NextRequest) {
         'Content-Type': 'text/csv; charset=utf-8',
         'Content-Disposition': 'inline; filename="meta-catalog.csv"',
         'Cache-Control':
-          'public, max-age=30, s-maxage=60, stale-while-revalidate=300',
+          'public, max-age=10, s-maxage=30, stale-while-revalidate=120',
       },
     });
   } catch (err) {

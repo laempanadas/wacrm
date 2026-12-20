@@ -678,18 +678,36 @@ export interface PublicSiteCardapioItem {
   imagem: string;
   categoriaId: string;
   disponivel: boolean;
+  disponivelCadastro: boolean;
   comboQtdSabores: number;
 }
 
 export interface PublicSiteCardapioPayload {
   updatedAt: string;
+  lojaAberta: boolean;
+  motivoPausa: string | null;
   categorias: PublicSiteCardapioCategory[];
   itens: PublicSiteCardapioItem[];
 }
 
+export interface BuildPublicSiteCardapioOptions {
+  isStoreOpen?: boolean;
+  siteEnabled?: boolean;
+  pauseReason?: string | null;
+}
+
 export function buildPublicSiteCardapioPayload(
-  rows: RawMenuItemRecord[]
+  rows: RawMenuItemRecord[],
+  options?: BuildPublicSiteCardapioOptions
 ): PublicSiteCardapioPayload {
+  const lojaAberta = Boolean(
+    (options?.isStoreOpen ?? true) && (options?.siteEnabled ?? true)
+  );
+  const motivoPausa = lojaAberta
+    ? null
+    : options?.pauseReason?.trim() ||
+      'Pedidos pausados no momento. Voltamos em breve!';
+
   const activeItems = rows
     .filter((row) => !row.archived_at)
     .map(normalizeUnifiedMenuItem)
@@ -720,12 +738,15 @@ export function buildPublicSiteCardapioPayload(
     preco: Number(item.price.toFixed(2)),
     imagem: item.image_url,
     categoriaId: item.siteCategoryId,
-    disponivel: item.is_available,
+    disponivel: lojaAberta ? item.is_available : false,
+    disponivelCadastro: item.is_available,
     comboQtdSabores: item.combo_flavors_count,
   }));
 
   return {
     updatedAt: new Date().toISOString(),
+    lojaAberta,
+    motivoPausa,
     categorias,
     itens,
   };
@@ -745,9 +766,11 @@ function escapeCsvCell(value: string): string {
  */
 export function buildMetaCatalogCsv(
   rows: RawMenuItemRecord[],
-  siteBaseUrl: string = SITE_BASE_URL
+  siteBaseUrl: string = SITE_BASE_URL,
+  options?: { forceOutOfStock?: boolean }
 ): string {
   const cleanSiteUrl = siteBaseUrl.replace(/\/+$/, '');
+  const forceOutOfStock = Boolean(options?.forceOutOfStock);
   const header = [
     'id',
     'title',
@@ -770,11 +793,12 @@ export function buildMetaCatalogCsv(
     const imageLink = /^https?:\/\//i.test(item.image_url)
       ? item.image_url
       : DEFAULT_PRODUCT_PLACEHOLDER_IMAGE;
+    const isAvailable = forceOutOfStock ? false : item.is_available;
     return [
       escapeCsvCell(item.sku),
       escapeCsvCell(item.name),
       escapeCsvCell(item.description || item.name),
-      escapeCsvCell(item.is_available ? 'in stock' : 'out of stock'),
+      escapeCsvCell(isAvailable ? 'in stock' : 'out of stock'),
       'new',
       escapeCsvCell(`${item.price.toFixed(2)} BRL`),
       escapeCsvCell(`${cleanSiteUrl}/#cardapio`),

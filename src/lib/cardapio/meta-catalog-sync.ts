@@ -1,6 +1,7 @@
 /**
  * Sincronização em tempo real com o Catálogo Nativo da Meta (WhatsApp Shopping)
- * via Graph API `/{catalog_id}/items_batch`.
+ * via Graph API `/{catalog_id}/items_batch` e controle de vitrine/carrinho
+ * via `/{phone_number_id}/whatsapp_commerce_settings`.
  *
  * Regras de segurança (delivery-core.md):
  * - Usa exclusivamente o `whatsapp_config` da própria conta (`account_id`),
@@ -23,6 +24,7 @@ import {
 
 const META_GRAPH_VERSION = 'v21.0';
 const META_GRAPH_BASE = `https://graph.facebook.com/${META_GRAPH_VERSION}`;
+const META_ITEMS_BATCH_MAX_SIZE = 250;
 
 export interface MetaCatalogDiscoveryResult {
   catalogId: string | null;
@@ -47,9 +49,18 @@ export interface MetaBatchSyncResult {
   error?: string;
 }
 
+export interface MetaWhatsAppCommerceSettingsResult {
+  available: boolean;
+  updated?: boolean;
+  isCatalogVisible: boolean | null;
+  isCartEnabled: boolean | null;
+  error?: string;
+}
+
 interface AccountWhatsAppCatalogCredentials {
   accessToken: string;
   wabaId: string | null;
+  phoneNumberId: string | null;
   metaCatalogId: string | null;
 }
 
@@ -64,24 +75,23 @@ async function loadAccountCatalogCredentials(
       error: string;
     }
 > {
-  // Tenta ler com meta_catalog_id; caso a migration 052 ainda não tenha sido
-  // aplicada no banco, faz fallback seguro para waba_id + access_token.
   let row: {
     access_token?: string | null;
     waba_id?: string | null;
+    phone_number_id?: string | null;
     meta_catalog_id?: string | null;
   } | null = null;
 
   const primary = await supabase
     .from('whatsapp_config')
-    .select('access_token, waba_id, meta_catalog_id')
+    .select('access_token, waba_id, phone_number_id, meta_catalog_id')
     .eq('account_id', accountId)
     .maybeSingle();
 
   if (primary.error && /meta_catalog_id/i.test(primary.error.message || '')) {
     const fallback = await supabase
       .from('whatsapp_config')
-      .select('access_token, waba_id')
+      .select('access_token, waba_id, phone_number_id')
       .eq('account_id', accountId)
       .maybeSingle();
     row = fallback.data;
@@ -104,6 +114,7 @@ async function loadAccountCatalogCredentials(
       creds: {
         accessToken,
         wabaId: row.waba_id?.trim() || null,
+        phoneNumberId: row.phone_number_id?.trim() || null,
         metaCatalogId: row.meta_catalog_id?.trim() || null,
       },
     };
@@ -113,6 +124,22 @@ async function loadAccountCatalogCredentials(
       reason: 'token_decrypt_error',
       error: 'Não foi possível descriptografar o token da conta WhatsApp.',
     };
+  }
+}
+
+export async function persistMetaCatalogIdBestEffort(
+  supabase: SupabaseClient,
+  accountId: string,
+  catalogId: string
+): Promise<void> {
+  if (!/^\d{5,30}$/.test(catalogId.trim())) return;
+  try {
+    await supabase
+      .from('whatsapp_config')
+      .update({ meta_catalog_id: catalogId.trim() })
+      .eq('account_id', accountId);
+  } catch {
+    // Coluna meta_catalog_id pode ainda não existir antes da migration 052.
   }
 }
 
@@ -182,10 +209,7 @@ export async function discoverMetaCatalogForAccount(
     }
 
     if (options?.persistIfFound !== false && resolvedId !== metaCatalogId) {
-      await supabase
-        .from('whatsapp_config')
-        .update({ meta_catalog_id: resolvedId })
-        .eq('account_id', accountId);
+      await persistMetaCatalogIdBestEffort(supabase, accountId, resolvedId);
     }
 
     const matched = catalogs.find((c) => c.id === resolvedId);
@@ -208,12 +232,177 @@ export async function discoverMetaCatalogForAccount(
   }
 }
 
+export async function getMetaWhatsAppCommerceSettings(
+  supabase: SupabaseClient,
+  accountId: string
+): Promise<MetaWhatsAppCommerceSettingsResult> {
+  const loaded = await loadAccountCatalogCredentials(supabase, accountId);
+  if (!loaded.ok) {
+    return {
+      available: false,
+      isCatalogVisible: null,
+      isCartEnabled: null,
+      error: loaded.error,
+    };
+  }
+  const { accessToken, phoneNumberId } = loaded.creds;
+  if (!phoneNumberId) {
+    return {
+      available: false,
+      isCatalogVisible: null,
+      isCartEnabled: null,
+      error: 'Phone Number ID não configurado na conta WhatsApp.',
+    };
+  }
+
+  try {
+    const response = await fetch(
+      `${META_GRAPH_BASE}/${encodeURIComponent(phoneNumberId)}/whatsapp_commerce_settings`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }
+    );
+    const payload = (await response.json().catch(() => ({}))) as {
+      data?: Array<{
+        is_catalog_visible?: boolean;
+        is_cart_enabled?: boolean;
+      }>;
+      is_catalog_visible?: boolean;
+      is_cart_enabled?: boolean;
+      error?: { message?: string };
+    };
+
+    if (!response.ok || payload.error) {
+      return {
+        available: false,
+        isCatalogVisible: null,
+        isCartEnabled: null,
+        error:
+          payload.error?.message ||
+          `Meta Graph API retornou status ${response.status} ao consultar whatsapp_commerce_settings.`,
+      };
+    }
+
+    const first = payload.data?.[0];
+    const isCatalogVisible =
+      typeof first?.is_catalog_visible === 'boolean'
+        ? first.is_catalog_visible
+        : typeof payload.is_catalog_visible === 'boolean'
+          ? payload.is_catalog_visible
+          : null;
+    const isCartEnabled =
+      typeof first?.is_cart_enabled === 'boolean'
+        ? first.is_cart_enabled
+        : typeof payload.is_cart_enabled === 'boolean'
+          ? payload.is_cart_enabled
+          : null;
+
+    return {
+      available: true,
+      isCatalogVisible,
+      isCartEnabled,
+    };
+  } catch (err) {
+    return {
+      available: false,
+      isCatalogVisible: null,
+      isCartEnabled: null,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro de rede ao consultar whatsapp_commerce_settings na Meta.',
+    };
+  }
+}
+
+export async function syncMetaWhatsAppCommerceSettings(args: {
+  supabase: SupabaseClient;
+  accountId: string;
+  isCatalogVisible: boolean;
+  isCartEnabled: boolean;
+}): Promise<MetaWhatsAppCommerceSettingsResult> {
+  const { supabase, accountId, isCatalogVisible, isCartEnabled } = args;
+  const loaded = await loadAccountCatalogCredentials(supabase, accountId);
+  if (!loaded.ok) {
+    return {
+      available: false,
+      updated: false,
+      isCatalogVisible: null,
+      isCartEnabled: null,
+      error: loaded.error,
+    };
+  }
+  const { accessToken, phoneNumberId } = loaded.creds;
+  if (!phoneNumberId) {
+    return {
+      available: false,
+      updated: false,
+      isCatalogVisible: null,
+      isCartEnabled: null,
+      error: 'Phone Number ID não configurado na conta WhatsApp.',
+    };
+  }
+
+  try {
+    const response = await fetch(
+      `${META_GRAPH_BASE}/${encodeURIComponent(phoneNumberId)}/whatsapp_commerce_settings`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          is_catalog_visible: Boolean(isCatalogVisible),
+          is_cart_enabled: Boolean(isCartEnabled),
+        }),
+      }
+    );
+    const payload = (await response.json().catch(() => ({}))) as {
+      success?: boolean;
+      error?: { message?: string };
+    };
+
+    if (!response.ok || payload.error || payload.success === false) {
+      return {
+        available: false,
+        updated: false,
+        isCatalogVisible,
+        isCartEnabled,
+        error:
+          payload.error?.message ||
+          `Meta Graph API retornou status ${response.status} ao atualizar whatsapp_commerce_settings.`,
+      };
+    }
+
+    return {
+      available: true,
+      updated: true,
+      isCatalogVisible,
+      isCartEnabled,
+    };
+  } catch (err) {
+    return {
+      available: false,
+      updated: false,
+      isCatalogVisible,
+      isCartEnabled,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erro de rede ao atualizar whatsapp_commerce_settings na Meta.',
+    };
+  }
+}
+
 export function buildMetaItemsBatchRequests(
   items: NormalizedUnifiedMenuItem[],
   operation: 'UPSERT' | 'DELETE',
-  siteBaseUrl: string = SITE_BASE_URL
+  siteBaseUrl: string = SITE_BASE_URL,
+  options?: { forceOutOfStock?: boolean }
 ): Array<Record<string, unknown>> {
   const cleanSiteUrl = siteBaseUrl.replace(/\/+$/, '');
+  const forceOutOfStock = Boolean(options?.forceOutOfStock);
 
   if (operation === 'DELETE') {
     return items.map((item) => ({
@@ -230,6 +419,7 @@ export function buildMetaItemsBatchRequests(
       const imageLink = /^https?:\/\//i.test(item.image_url)
         ? item.image_url
         : DEFAULT_PRODUCT_PLACEHOLDER_IMAGE;
+      const effectiveAvailable = forceOutOfStock ? false : item.is_available;
 
       return {
         method: 'UPDATE',
@@ -237,7 +427,7 @@ export function buildMetaItemsBatchRequests(
           id: item.sku,
           title: item.name,
           description: item.description || item.name,
-          availability: item.is_available ? 'in stock' : 'out of stock',
+          availability: effectiveAvailable ? 'in stock' : 'out of stock',
           condition: 'new',
           price: `${item.price.toFixed(2)} BRL`,
           link: `${cleanSiteUrl}/#cardapio`,
@@ -279,8 +469,17 @@ export async function syncMenuItemsToMetaCatalog(args: {
   accountId: string;
   items: RawMenuItemRecord[];
   operation?: 'UPSERT' | 'DELETE';
+  catalogIdOverride?: string | null;
+  forceOutOfStock?: boolean;
 }): Promise<MetaBatchSyncResult> {
-  const { supabase, accountId, items, operation = 'UPSERT' } = args;
+  const {
+    supabase,
+    accountId,
+    items,
+    operation = 'UPSERT',
+    catalogIdOverride,
+    forceOutOfStock = false,
+  } = args;
   const normalized = items.map(normalizeUnifiedMenuItem);
   const itemIds = normalized.map((i) => i.id).filter(Boolean);
 
@@ -304,7 +503,17 @@ export async function syncMenuItemsToMetaCatalog(args: {
     };
   }
 
-  let catalogId = loaded.creds.metaCatalogId;
+  const overrideClean =
+    typeof catalogIdOverride === 'string' &&
+    /^\d{5,30}$/.test(catalogIdOverride.trim())
+      ? catalogIdOverride.trim()
+      : null;
+
+  if (overrideClean) {
+    await persistMetaCatalogIdBestEffort(supabase, accountId, overrideClean);
+  }
+
+  let catalogId = overrideClean || loaded.creds.metaCatalogId;
   if (!catalogId) {
     const discovered = await discoverMetaCatalogForAccount(
       supabase,
@@ -327,7 +536,12 @@ export async function syncMenuItemsToMetaCatalog(args: {
     }
   }
 
-  const requests = buildMetaItemsBatchRequests(normalized, operation);
+  const requests = buildMetaItemsBatchRequests(
+    normalized,
+    operation,
+    SITE_BASE_URL,
+    { forceOutOfStock }
+  );
   if (requests.length === 0) {
     return {
       synced: false,
@@ -338,58 +552,73 @@ export async function syncMenuItemsToMetaCatalog(args: {
   }
 
   try {
-    const response = await fetch(
-      `${META_GRAPH_BASE}/${encodeURIComponent(catalogId)}/items_batch`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${loaded.creds.accessToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          allow_upsert: true,
-          item_type: 'PRODUCT_ITEM',
-          requests,
-        }),
-      }
-    );
+    const allHandles: string[] = [];
+    for (
+      let offset = 0;
+      offset < requests.length;
+      offset += META_ITEMS_BATCH_MAX_SIZE
+    ) {
+      const batchSlice = requests.slice(
+        offset,
+        offset + META_ITEMS_BATCH_MAX_SIZE
+      );
+      const response = await fetch(
+        `${META_GRAPH_BASE}/${encodeURIComponent(catalogId)}/items_batch`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${loaded.creds.accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            allow_upsert: true,
+            item_type: 'PRODUCT_ITEM',
+            requests: batchSlice,
+          }),
+        }
+      );
 
-    const payload = (await response.json().catch(() => ({}))) as {
-      handles?: string[];
-      validation_status?: Array<{
-        retailer_id?: string;
-        errors?: Array<{ message?: string }>;
-      }>;
-      error?: { message?: string };
-    };
-
-    const validationErrors = (payload.validation_status ?? [])
-      .flatMap((entry) =>
-        (entry.errors ?? []).map((e) =>
-          entry.retailer_id ? `${entry.retailer_id}: ${e.message}` : e.message
-        )
-      )
-      .filter((msg): msg is string => Boolean(msg));
-
-    if (!response.ok || payload.error || validationErrors.length > 0) {
-      const errMsg =
-        payload.error?.message ||
-        validationErrors.join('; ') ||
-        `Meta Graph API retornou status ${response.status} no items_batch.`;
-
-      if (operation === 'UPSERT') {
-        await persistItemSyncOutcome(supabase, accountId, itemIds, {
-          status: 'error',
-          error: errMsg,
-        });
-      }
-      return {
-        synced: false,
-        status: 'error',
-        catalogId,
-        itemCount: requests.length,
-        error: errMsg,
+      const payload = (await response.json().catch(() => ({}))) as {
+        handles?: string[];
+        validation_status?: Array<{
+          retailer_id?: string;
+          errors?: Array<{ message?: string }>;
+        }>;
+        error?: { message?: string };
       };
+
+      const validationErrors = (payload.validation_status ?? [])
+        .flatMap((entry) =>
+          (entry.errors ?? []).map((e) =>
+            entry.retailer_id ? `${entry.retailer_id}: ${e.message}` : e.message
+          )
+        )
+        .filter((msg): msg is string => Boolean(msg));
+
+      if (!response.ok || payload.error || validationErrors.length > 0) {
+        const errMsg =
+          payload.error?.message ||
+          validationErrors.join('; ') ||
+          `Meta Graph API retornou status ${response.status} no items_batch.`;
+
+        if (operation === 'UPSERT') {
+          await persistItemSyncOutcome(supabase, accountId, itemIds, {
+            status: 'error',
+            error: errMsg,
+          });
+        }
+        return {
+          synced: false,
+          status: 'error',
+          catalogId,
+          itemCount: requests.length,
+          error: errMsg,
+        };
+      }
+
+      if (Array.isArray(payload.handles)) {
+        allHandles.push(...payload.handles);
+      }
     }
 
     if (operation === 'UPSERT') {
@@ -403,7 +632,7 @@ export async function syncMenuItemsToMetaCatalog(args: {
       synced: true,
       status: 'synced',
       catalogId,
-      handles: payload.handles ?? [],
+      handles: allHandles,
       itemCount: requests.length,
     };
   } catch (err) {

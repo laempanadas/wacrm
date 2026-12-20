@@ -47,6 +47,11 @@ import {
   newOrderText,
   shouldStartNewDraft,
 } from './draft-lifecycle';
+import {
+  formatStorePausedCustomerNotice,
+  isWhatsAppOrderingOpen,
+  loadMenuStoreSettings,
+} from '@/lib/cardapio/store-settings';
 
 export {
   STANDARD_DELIVERY_CUSTOM_FIELDS,
@@ -95,6 +100,7 @@ export interface TextOrderFlowResult {
     | 'payment_already_created'
     | 'faq_answered'
     | 'unavailable_items'
+    | 'store_paused'
     | 'bot_resumed'
     | 'needs_human'
     | 'duplicate';
@@ -627,15 +633,52 @@ export async function processFreeTextOrderInbound(
         return { handled: false };
       }
     }
+    const storeSettings = await loadMenuStoreSettings(db, ctx.accountId);
+    const storeOpen = isWhatsAppOrderingOpen(storeSettings);
+    if (
+      !storeOpen &&
+      existingState?.stage !== 'payment_created' &&
+      existingState?.stage !== 'awaiting_restaurant'
+    ) {
+      let isOrderAttemptWhilePaused =
+        isSiteOrderMessage(ctx.inboundText) ||
+        repeatRequested ||
+        hasOrderIntent(ctx.inboundText) ||
+        hasActiveDraft;
+
+      if (!isOrderAttemptWhilePaused && QUANTITY_CANDIDATE.test(ctx.inboundText)) {
+        const [activeEntries, pausedEntries] = await Promise.all([
+          loadOrderCatalog(db, ctx.accountId),
+          loadUnavailableMenuEntries(db, ctx.accountId),
+        ]);
+        isOrderAttemptWhilePaused = hasValidatedQuantifiedOrderIntent(
+          newOrderText(ctx.inboundText),
+          [...activeEntries, ...pausedEntries]
+        );
+      }
+
+      if (!isOrderAttemptWhilePaused) {
+        return { handled: false };
+      }
+
+      await sendAndRecord(
+        ctx,
+        `store-paused:${ctx.inboundMessageId}`,
+        formatStorePausedCustomerNotice(storeSettings),
+        undefined,
+        markOutboundAccepted
+      );
+      return { handled: true, outcome: 'store_paused' };
+    }
     if (
       !hasActiveDraft &&
       !repeatRequested &&
       !hasOrderIntent(ctx.inboundText) &&
       (!QUANTITY_CANDIDATE.test(ctx.inboundText) ||
-        !hasValidatedQuantifiedOrderIntent(
-          newOrderText(ctx.inboundText),
-          await loadOrderCatalog(db, ctx.accountId)
-        ))
+        !hasValidatedQuantifiedOrderIntent(newOrderText(ctx.inboundText), [
+          ...(await loadOrderCatalog(db, ctx.accountId)),
+          ...(await loadUnavailableMenuEntries(db, ctx.accountId)),
+        ]))
     )
       return { handled: false };
     if (!ctx.inboundMessageId)

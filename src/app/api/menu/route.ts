@@ -18,6 +18,10 @@ import {
   type RawMenuItemRecord,
 } from '@/lib/cardapio/unified-catalog';
 import { syncMenuItemsToMetaCatalog } from '@/lib/cardapio/meta-catalog-sync';
+import {
+  isMetaCartOpen,
+  loadMenuStoreSettings,
+} from '@/lib/cardapio/store-settings';
 
 function getOptionalServiceClient() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -122,7 +126,12 @@ export async function GET() {
         return a.name.localeCompare(b.name, 'pt-BR');
       });
 
-    return NextResponse.json({ items });
+    const storeSettings = await loadMenuStoreSettings(
+      getOptionalServiceClient() ?? supabase,
+      accountId
+    );
+
+    return NextResponse.json({ items, storeSettings });
   } catch (err) {
     return toErrorResponse(err);
   }
@@ -288,9 +297,14 @@ export async function POST(request: Request) {
             .eq('account_id', resolvedAccountId);
           savedItem.sku = requestedSku;
         }
+        const storeSettings = await loadMenuStoreSettings(
+          adminDb,
+          resolvedAccountId
+        );
         const syncRes = await syncMenuItemsToMetaCatalog({
           supabase: adminDb,
           accountId: resolvedAccountId,
+          forceOutOfStock: !isMetaCartOpen(storeSettings),
           items: [
             {
               ...savedItem,

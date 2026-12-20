@@ -17,6 +17,11 @@ import { formatOrderSummary } from '@/lib/orders/order-history';
 import { isCompleteDeliveryAddress } from '@/lib/orders/text-order-parser';
 import { isExplicitNewOrder, newOrderText, shouldStartNewDraft } from '@/lib/orders/draft-lifecycle';
 import { STORE_FAQ } from '@/lib/orders/store-faq-config';
+import {
+  formatStorePausedCustomerNotice,
+  isWhatsAppOrderingOpen,
+  loadMenuStoreSettings,
+} from '@/lib/cardapio/store-settings';
 import type { HandoffReason } from '@/lib/whatsapp/handoff';
 
 export const ATTENDANT_TOOLS: AiToolDefinition[] = [
@@ -324,19 +329,31 @@ export function createAttendantToolExecutor(args: {
 
   const onToolCall: AiToolHandler = async (call: AiToolCall): Promise<string> => {
     if (call.name === 'consultar_cardapio') {
-      const snapshot = await loadStructuredCatalogForAi(db, accountId);
-      if (!snapshot) {
+      const [snapshot, storeSettings] = await Promise.all([
+        loadStructuredCatalogForAi(db, accountId),
+        loadMenuStoreSettings(db, accountId),
+      ]);
+      const storeOpen = isWhatsAppOrderingOpen(storeSettings);
+      if (!snapshot && storeOpen) {
         return JSON.stringify({
           error: 'Catálogo indisponível no momento. Não invente preços nem produtos.',
         });
       }
       return JSON.stringify({
-        availableItems: snapshot.available.map((item) => ({
-          name: item.name,
-          price: item.price,
-          priceFormatted: `R$ ${item.price.toFixed(2).replace('.', ',')}`,
-        })),
-        unavailableItems: snapshot.unavailable.map((item) => item.name),
+        storeOpen,
+        ...(storeOpen
+          ? {}
+          : {
+              storePauseMessage: formatStorePausedCustomerNotice(storeSettings),
+            }),
+        availableItems: storeOpen
+          ? (snapshot?.available ?? []).map((item) => ({
+              name: item.name,
+              price: item.price,
+              priceFormatted: `R$ ${item.price.toFixed(2).replace('.', ',')}`,
+            }))
+          : [],
+        unavailableItems: (snapshot?.unavailable ?? []).map((item) => item.name),
         deliveryFee: STORE_FAQ.taxa_entrega,
         pickupAddress: 'Av. Industrial, 750',
         paymentMethods: STORE_FAQ.como_pagar,
@@ -404,6 +421,28 @@ export function createAttendantToolExecutor(args: {
       if (!mutationText) {
         return JSON.stringify({
           error: 'Parâmetro ausente para atualizar o pedido.',
+        });
+      }
+
+      const storeSettings = await loadMenuStoreSettings(db, accountId);
+      if (!isWhatsAppOrderingOpen(storeSettings)) {
+        const { data: existing } = await db
+          .from('order_drafts')
+          .select('state')
+          .eq('account_id', accountId)
+          .eq('conversation_id', conversationId)
+          .maybeSingle();
+        const existingDraft = (existing as { state?: OrderDraft } | null)?.state;
+        if (existingDraft?.stage === 'payment_created') {
+          state.draftStage = 'payment_created';
+          return JSON.stringify(formatDraftForTool(existingDraft, savedAddress));
+        }
+        const pauseNotice = formatStorePausedCustomerNotice(storeSettings);
+        return JSON.stringify({
+          storePaused: true,
+          notice: pauseNotice,
+          instruction:
+            'Os pedidos estão pausados no CRM neste momento. NÃO abra nem altere carrinho; responda educadamente ao cliente com o aviso acima.',
         });
       }
 

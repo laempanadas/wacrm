@@ -2,6 +2,8 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { loadPublicMenuRows } from '@/lib/cardapio/public-catalog-loader';
 import { buildPublicSiteCardapioPayload } from '@/lib/cardapio/unified-catalog';
 
+export const dynamic = 'force-dynamic';
+
 const ALLOWED_ORIGIN_PATTERNS = [
   /^https:\/\/(?:www\.)?laempanadas\.com\.br$/i,
   /^https:\/\/empanadas-site[a-z0-9-]*\.vercel\.app$/i,
@@ -38,17 +40,21 @@ export async function GET(request: NextRequest) {
 
   try {
     const requestedAccountId = request.nextUrl.searchParams.get('account_id');
-    const { rows } = await loadPublicMenuRows({
+    const { rows, storeSettings } = await loadPublicMenuRows({
       accountId: requestedAccountId,
     });
-    const payload = buildPublicSiteCardapioPayload(rows);
+    const payload = buildPublicSiteCardapioPayload(rows, {
+      isStoreOpen: storeSettings.is_store_open,
+      siteEnabled: storeSettings.site_enabled,
+      pauseReason: storeSettings.pause_reason,
+    });
 
     return NextResponse.json(payload, {
       status: 200,
       headers: {
         ...corsHeaders,
         'Cache-Control':
-          'public, max-age=5, s-maxage=10, stale-while-revalidate=60',
+          'public, max-age=0, s-maxage=3, stale-while-revalidate=15',
       },
     });
   } catch (err) {

@@ -14,6 +14,8 @@ const eslintConfig = defineConfig([
     'next-env.d.ts',
     // Vendored minified opus-recorder encoder worker (served statically).
     'public/opus/**',
+    // Drop-in vanilla browser script prepared for the external laempanadas.com.br site repo.
+    'docs/site-laempanadas/**',
   ]),
 ]);
 

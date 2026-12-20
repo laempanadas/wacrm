@@ -7,6 +7,12 @@ import {
   getCustomerLastOrder,
   rebuildOrderFromLastOrder,
 } from '@/lib/orders/order-history';
+import {
+  DEFAULT_STORE_PAUSE_MESSAGE,
+  formatStorePausedCustomerNotice,
+  isWhatsAppOrderingOpen,
+  loadMenuStoreSettings,
+} from '@/lib/cardapio/store-settings';
 
 export interface StructuredMenuSnapshot {
   available: Array<{ id: string; name: string; price: number }>;
@@ -71,11 +77,21 @@ export async function loadMenuSummaryForAi(
   db: SupabaseClient,
   accountId: string
 ): Promise<string | null> {
-  const catalog = await loadStructuredCatalogForAi(db, accountId);
-  if (!catalog) return null;
+  const [catalog, storeSettings] = await Promise.all([
+    loadStructuredCatalogForAi(db, accountId),
+    loadMenuStoreSettings(db, accountId),
+  ]);
+  const storeOpen = isWhatsAppOrderingOpen(storeSettings);
+  if (!catalog && storeOpen) return null;
 
   const sections: string[] = [];
-  if (catalog.available.length > 0) {
+  if (!storeOpen) {
+    const pauseNotice = formatStorePausedCustomerNotice(storeSettings);
+    sections.push(
+      `STATUS ATUAL DA LOJA NO CRM: PEDIDOS PAUSADOS (${storeSettings.pause_reason || DEFAULT_STORE_PAUSE_MESSAGE}).\nNÃO aceite novos pedidos, NÃO monte nem altere rascunho de carrinho novo agora. Avise educadamente ao cliente: "${pauseNotice}". Se o cliente já possuir um pedido/pagamento aberto anterior, apenas oriente sobre esse pedido sem criar nova cobrança.`
+    );
+  }
+  if (catalog && catalog.available.length > 0 && storeOpen) {
     sections.push(
       `Cardápio oficial disponível agora (valores reais do banco — frete sempre GRÁTIS R$ 0,00, sem mínimo):\n${catalog.available
         .map(
@@ -85,7 +101,7 @@ export async function loadMenuSummaryForAi(
         .join('\n')}`
     );
   }
-  if (catalog.unavailable.length > 0) {
+  if (catalog && catalog.unavailable.length > 0) {
     sections.push(
       `Itens temporariamente pausados/indisponíveis (NÃO aceitar pedidos nem oferecer estes sabores agora):\n${catalog.unavailable
         .map((r) => `- ${r.name} (INDISPONÍVEL no momento)`)
@@ -170,8 +186,12 @@ export async function loadCustomerSnapshotForAi(
       }
     }
 
-    const lastOrder = await getCustomerLastOrder(db, accountId, contactId);
+    const [lastOrder, storeSettings] = await Promise.all([
+      getCustomerLastOrder(db, accountId, contactId),
+      loadMenuStoreSettings(db, accountId),
+    ]);
     if (lastOrder) {
+      const storeOpen = isWhatsAppOrderingOpen(storeSettings);
       const catalogSnapshot = await loadStructuredCatalogForAi(db, accountId);
       const allMenuItems = catalogSnapshot
         ? [...catalogSnapshot.available, ...catalogSnapshot.unavailable]
@@ -215,6 +235,7 @@ export async function loadCustomerSnapshotForAi(
           )
         : [];
       const canAutoRepeat =
+        storeOpen &&
         activeCatalog.length > 0 &&
         rebuildOrderFromLastOrder(lastOrder, activeCatalog, pausedCatalog).ok;
 
@@ -223,7 +244,11 @@ export async function loadCustomerSnapshotForAi(
           ? contactName.trim()
           : 'Cliente';
 
-      if (canAutoRepeat) {
+      if (!storeOpen) {
+        lines.push(
+          `Instrução de Recompra: A loja está com pedidos pausados no CRM agora; NÃO ofereça repetir pedido nem abrir novo carrinho.`
+        );
+      } else if (canAutoRepeat) {
         lines.push(
           `Instrução de Recompra: Se o cliente iniciar conversa sem enviar novos itens, cumprimente pelo nome ("${displayName}") e ofereça: "Quer repetir o último pedido (${cleanSummary}) ou fazer um novo?" e confirme se a entrega é no endereço habitual. Se ele aceitar repetir ("o mesmo", "repetir", "sim"), chame a ferramenta atualizar_rascunho_pedido com esses mesmos itens e endereço.`
         );
