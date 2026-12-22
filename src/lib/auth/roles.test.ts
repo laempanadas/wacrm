@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ACCOUNT_ROLES,
   type AccountRole,
+  canAccessFinance,
   canDeleteAccount,
   canEditSettings,
   canManageMembers,
@@ -98,6 +99,13 @@ describe('capability predicates', () => {
     expect(canEditSettings('admin')).toBe(true);
     expect(canEditSettings('agent')).toBe(false);
     expect(canEditSettings('viewer')).toBe(false);
+  });
+
+  it('canAccessFinance: admin+ only', () => {
+    expect(canAccessFinance('owner')).toBe(true);
+    expect(canAccessFinance('admin')).toBe(true);
+    expect(canAccessFinance('agent')).toBe(false);
+    expect(canAccessFinance('viewer')).toBe(false);
   });
 
   it('canSendMessages: agent+ only', () => {

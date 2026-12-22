@@ -18,6 +18,7 @@ import {
   Radio,
   Settings,
   Shield,
+  TrendingUp,
   User,
   UserCog,
   Users,
@@ -27,7 +28,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { AccountRole } from '@/lib/auth/roles';
+import { hasMinRole, type AccountRole } from '@/lib/auth/roles';
 
 // Per-role chip metadata used in the sidebar's account strip + the
 // Members tab roster. Keeping this near both consumers in a single
@@ -80,6 +81,11 @@ interface NavItem {
    * Purely informational — doesn't affect routing or access.
    */
   beta?: boolean;
+  /**
+   * Optional minimum account role required to see this item in the sidebar.
+   * Keeps sensitive areas (e.g. Financial & DRE) completely hidden from agents/viewers.
+   */
+  minRole?: AccountRole;
 }
 
 const navItems: NavItem[] = [
@@ -89,6 +95,12 @@ const navItems: NavItem[] = [
   { href: '/contacts', label: 'Contatos', icon: Users },
   { href: '/pipelines', label: 'Pedidos', icon: GitBranch },
   { href: '/cardapio', label: 'Cardápio', icon: UtensilsCrossed },
+  {
+    href: '/financeiro',
+    label: 'Financeiro & DRE',
+    icon: TrendingUp,
+    minRole: 'admin',
+  },
   { href: '/broadcasts', label: 'Campanhas', icon: Radio },
   { href: '/automations', label: 'Automações', icon: Zap },
   { href: '/flows', label: 'Fluxos', icon: Workflow, beta: true },
@@ -197,7 +209,13 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
         {/* Main navigation */}
         <nav className="flex-1 overflow-y-auto px-3 py-4">
           <ul className="flex flex-col gap-1">
-            {navItems.map((item) => {
+            {navItems
+              .filter((item) => {
+                if (!item.minRole) return true;
+                if (profileLoading || !accountRole) return false;
+                return hasMinRole(accountRole, item.minRole);
+              })
+              .map((item) => {
               const isActive =
                 pathname === item.href ||
                 (item.href !== '/dashboard' && pathname.startsWith(item.href));

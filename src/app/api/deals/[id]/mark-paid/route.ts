@@ -4,6 +4,7 @@ import { supabaseAdmin } from '@/lib/automations/admin-client';
 import { ORDERS_PIPELINE_NAME } from '@/lib/orders/create-order';
 import { markDealPaid } from '@/lib/orders/mark-deal-paid';
 import { ORDER_STATUS_PAID } from '@/lib/payments/mercado-pago-webhook';
+import { recordPaidOrderFinancialSnapshotBestEffort } from '@/lib/finance/order-snapshot';
 
 /**
  * POST /api/deals/[id]/mark-paid
@@ -110,13 +111,23 @@ export async function POST(
     }
 
     // Tagging is handled once by markDealPaid after relationship validation.
-    const { error: orderErr } = await admin
+    const { data: settledOrders, error: orderErr } = await admin
       .from('orders')
       .update({ status: ORDER_STATUS_PAID })
       .eq('account_id', ctx.accountId)
-      .eq('deal_id', deal.id);
+      .eq('deal_id', deal.id)
+      .select('id');
     if (orderErr) {
       console.warn('[mark-paid] orders update skipped:', orderErr.message);
+    } else if (Array.isArray(settledOrders)) {
+      for (const ord of settledOrders) {
+        if (ord && typeof ord.id === 'string') {
+          await recordPaidOrderFinancialSnapshotBestEffort(admin, {
+            accountId: ctx.accountId,
+            orderId: ord.id,
+          });
+        }
+      }
     }
 
     return NextResponse.json({

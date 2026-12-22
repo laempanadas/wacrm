@@ -17,6 +17,7 @@ import {
   isOrderPaid,
   isValidMercadoPagoSignature,
 } from '@/lib/payments/mercado-pago-webhook';
+import { recordPaidOrderFinancialSnapshotBestEffort } from '@/lib/finance/order-snapshot';
 
 /**
  * Cliente com service-role: o Mercado Pago chama o webhook sem sessão de
@@ -440,6 +441,12 @@ export async function POST(req: NextRequest) {
       return new Response('OK', { status: 200 });
     }
     console.log(`[mp-webhook] Pedido ${order.id} pago (${externalReference})`);
+
+    await recordPaidOrderFinancialSnapshotBestEffort(db, {
+      accountId: order.account_id,
+      orderId: order.id,
+      paidAmountOverrideBrl: paidAmount,
+    });
 
     if (order.deal_id) {
       try {

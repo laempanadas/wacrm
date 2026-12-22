@@ -81,6 +81,15 @@ export function canEditSettings(role: AccountRole): boolean {
 }
 
 /**
+ * Owner / admin: view and manage Financial Module, Menu Engineering
+ * (CMV, Cost Sheets, Markup) and Managerial DRE. Hidden from agents
+ * and viewers to protect cost structure and net profit data.
+ */
+export function canAccessFinance(role: AccountRole): boolean {
+  return hasMinRole(role, 'admin');
+}
+
+/**
  * Owner / admin / agent: write operational data — send messages,
  * create contacts, move deals, run broadcasts, edit automations.
  * Viewers are read-only.
