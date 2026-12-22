@@ -24,7 +24,10 @@ export async function POST() {
     }
 
     const result = await testIfoodConnection(supabase, accountId);
-    return NextResponse.json(result);
+    return NextResponse.json({
+      ...result,
+      serverRegion: process.env.VERCEL_REGION ?? 'local',
+    });
   } catch (err) {
     if (isFinancialMigrationMissingError(err)) {
       return migrationPendingResponse();
@@ -34,7 +37,13 @@ export async function POST() {
     }
     if (err instanceof IfoodApiError) {
       return NextResponse.json(
-        { error: err.message, upstreamStatus: err.status },
+        {
+          error: err.message,
+          upstreamStatus: err.status,
+          diagnosticCode: err.diagnosticCode,
+          referenceId: err.referenceId,
+          serverRegion: process.env.VERCEL_REGION ?? 'local',
+        },
         { status: err.status === 401 || err.status === 403 ? 400 : 502 }
       );
     }

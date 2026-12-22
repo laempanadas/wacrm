@@ -2,7 +2,9 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   encryptChannelSecret,
+  IfoodApiError,
   IfoodFinancialConnector,
+  sanitizeCredentialInput,
 } from './ifood-financial-connector';
 import { syncIfoodAccountPeriod } from './ifood-sync-service';
 import type { EncryptedChannelCredentialsRecord } from './types';
@@ -473,5 +475,126 @@ describe('Etapa 2 — IfoodFinancialConnector & Sync Orchestrator (Financial v3.
       status: 'connected',
       last_error: null,
     });
+  });
+
+  it('distinguishes CloudFront WAF 403 IP block from invalid credentials (401) and Distributed userCode apps', async () => {
+    // 1. Sanitização de caracteres invisíveis de cópia/cola (zero-width space, BOM, aspas)
+    expect(
+      sanitizeCredentialInput(' \u200B"85aa76e9-53ba-49cd-a76f-cf8ee023b39f"\uFEFF ')
+    ).toBe('85aa76e9-53ba-49cd-a76f-cf8ee023b39f');
+
+    // 2. Simula bloqueio 403 de CloudFront WAF (ex: servidor fora do Brasil)
+    const wafFetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      expect(headers.get('User-Agent')).toContain('LaEmpanadasCRM/1.0');
+      return new Response(
+        '<html><body><h1>403 ERROR</h1><p>The Amazon CloudFront distribution is configured to block access from your country. Reference #18.abc123def</p></body></html>',
+        {
+          status: 403,
+          headers: {
+            'Content-Type': 'text/html',
+            server: 'CloudFront',
+            'x-amz-cf-id': 'cf-ref-998877',
+          },
+        }
+      );
+    });
+    const wafConnector = new IfoodFinancialConnector({
+      fetchFn: wafFetch as unknown as typeof fetch,
+    });
+    await expect(wafConnector.authenticate(makeCreds())).rejects.toMatchObject({
+      name: 'IfoodApiError',
+      status: 403,
+      diagnosticCode: 'CLOUDFRONT_WAF_BLOCK',
+      referenceId: '18.abc123def',
+    });
+
+    // 3. Simula 401 do ifood-mesh (Client Secret inválido)
+    const invalidSecretConnector = new IfoodFinancialConnector({
+      fetchFn: (async () =>
+        jsonResponse(
+          {
+            error: {
+              code: 'Unauthorized',
+              message: 'Invalid credentials to authenticate Client',
+            },
+          },
+          401,
+          { server: 'ifood-mesh' }
+        )) as unknown as typeof fetch,
+    });
+    await expect(
+      invalidSecretConnector.authenticate(makeCreds())
+    ).rejects.toMatchObject({
+      status: 401,
+      diagnosticCode: 'INVALID_CREDENTIALS',
+    });
+
+    // 4. Simula app Distribuído exigindo fluxo userCode + authorization_code
+    const distFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const bodyStr = String(init?.body ?? '');
+      if (url.endsWith('/oauth/userCode')) {
+        return jsonResponse({
+          userCode: 'ABCD-1234',
+          authorizationCodeVerifier: 'verifier-xyz-999',
+          verificationUrl: 'https://portal.ifood.com.br/apps/code',
+          verificationUrlComplete:
+            'https://portal.ifood.com.br/apps/code?c=ABCD-1234',
+          expiresIn: 600,
+        });
+      }
+      if (
+        url.endsWith('/oauth/token') &&
+        bodyStr.includes('grantType=client_credentials')
+      ) {
+        return jsonResponse(
+          {
+            error: {
+              code: 'BadRequest',
+              message: 'Grant type not authorized for client',
+            },
+          },
+          403,
+          { server: 'ifood-mesh' }
+        );
+      }
+      if (
+        url.endsWith('/oauth/token') &&
+        bodyStr.includes('grantType=authorization_code')
+      ) {
+        return jsonResponse({
+          accessToken: 'dist-access-tok-1',
+          refreshToken: 'dist-refresh-tok-1',
+          expiresIn: 3600,
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const distConnector = new IfoodFinancialConnector({
+      fetchFn: distFetch as unknown as typeof fetch,
+    });
+
+    let capturedErr: IfoodApiError | null = null;
+    try {
+      await distConnector.authenticate(makeCreds());
+    } catch (e) {
+      capturedErr = e as IfoodApiError;
+    }
+    expect(capturedErr?.diagnosticCode).toBe('DISTRIBUTED_FLOW_REQUIRED');
+
+    const codeStep = await distConnector.requestUserCode('dummy-client-id');
+    expect(codeStep.userCode).toBe('ABCD-1234');
+
+    const exchanged = await distConnector.exchangeAuthorizationCode({
+      accountId: ACC,
+      clientId: 'dummy-client-id',
+      clientSecretEncrypted: encryptChannelSecret('dummy-secret'),
+      authorizationCode: 'AUTH-CODE-777',
+      authorizationCodeVerifier: codeStep.authorizationCodeVerifier,
+    });
+    expect(exchanged.accessToken).toBe('dist-access-tok-1');
+    expect(exchanged.refreshToken).toBe('dist-refresh-tok-1');
   });
 });

@@ -118,6 +118,7 @@ import { GET as getLedger } from './ledger/route';
 import { GET as getSettlements } from './settlements/route';
 import { GET as getIntegrations } from './integrations/route';
 import { POST as postIfoodTest } from './integrations/ifood/test-connection/route';
+import { POST as postIfoodAuthorize } from './integrations/ifood/authorize/route';
 import { POST as postIfoodSync } from './integrations/ifood/sync/route';
 import { GET as getIfoodRecon } from './integrations/ifood/reconciliation/route';
 
@@ -140,6 +141,7 @@ describe('/api/finance/* RBAC & Multi-Channel Endpoints Enforcement', () => {
     expect((await getSettlements(req)).status).toBe(401);
     expect((await getIntegrations()).status).toBe(401);
     expect((await postIfoodTest()).status).toBe(401);
+    expect((await postIfoodAuthorize(req)).status).toBe(401);
     expect((await postIfoodSync(req)).status).toBe(401);
     expect((await getIfoodRecon(req)).status).toBe(401);
   });
@@ -159,6 +161,7 @@ describe('/api/finance/* RBAC & Multi-Channel Endpoints Enforcement', () => {
       expect((await getSettlements(req)).status).toBe(403);
       expect((await getIntegrations()).status).toBe(403);
       expect((await postIfoodTest()).status).toBe(403);
+      expect((await postIfoodAuthorize(req)).status).toBe(403);
       expect((await postIfoodSync(req)).status).toBe(403);
       expect((await getIfoodRecon(req)).status).toBe(403);
     }

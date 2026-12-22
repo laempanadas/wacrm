@@ -16,6 +16,8 @@ import {
   AlertTriangle,
   ShieldCheck,
   FileCheck2,
+  ExternalLink,
+  KeyRound,
 } from 'lucide-react';
 import {
   Card,
@@ -113,6 +115,13 @@ export function IntegrationsTab({
 
   // Controles ao vivo da Etapa 2 — iFood Financial v3.0 + Order v1.0
   const [testingIfood, setTestingIfood] = useState(false);
+  const [userCodeModalOpen, setUserCodeModalOpen] = useState(false);
+  const [generatingUserCode, setGeneratingUserCode] = useState(false);
+  const [exchangingAuthCode, setExchangingAuthCode] = useState(false);
+  const [ifoodUserCode, setIfoodUserCode] = useState('');
+  const [ifoodVerificationUrl, setIfoodVerificationUrl] = useState('');
+  const [ifoodEncryptedVerifier, setIfoodEncryptedVerifier] = useState('');
+  const [ifoodAuthCodeInput, setIfoodAuthCodeInput] = useState('');
   const [syncBeginDate, setSyncBeginDate] = useState(firstOfMonth);
   const [syncEndDate, setSyncEndDate] = useState(today);
   const [enrichCmv, setEnrichCmv] = useState(true);
@@ -192,6 +201,78 @@ export function IntegrationsTab({
     }
   };
 
+  const handleGenerateIfoodUserCode = async () => {
+    setGeneratingUserCode(true);
+    try {
+      const res = await fetch('/api/finance/integrations/ifood/authorize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'request_user_code' }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        toast.error(
+          json.error || 'Não foi possível gerar código de vínculo no iFood.'
+        );
+        return;
+      }
+      setIfoodUserCode(json.userCode || '');
+      setIfoodVerificationUrl(
+        json.verificationUrlComplete || json.verificationUrl || ''
+      );
+      setIfoodEncryptedVerifier(json.encryptedVerifier || '');
+      setIfoodAuthCodeInput('');
+      setUserCodeModalOpen(true);
+      toast.success('Código gerado! Autorize no Portal do Parceiro iFood.');
+    } catch {
+      toast.error('Erro de rede ao gerar código de loja iFood.');
+    } finally {
+      setGeneratingUserCode(false);
+    }
+  };
+
+  const handleConfirmIfoodAuthCode = async () => {
+    if (!ifoodAuthCodeInput.trim() || !ifoodEncryptedVerifier) {
+      toast.error(
+        'Cole o código de autorização exibido pelo Portal do Parceiro iFood.'
+      );
+      return;
+    }
+    setExchangingAuthCode(true);
+    try {
+      const res = await fetch('/api/finance/integrations/ifood/authorize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'exchange_code',
+          authorization_code: ifoodAuthCodeInput.trim(),
+          encrypted_verifier: ifoodEncryptedVerifier,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        toast.error(
+          json.error || 'Falha ao validar código de autorização no iFood.'
+        );
+        return;
+      }
+      if (json.discoveredMerchantName) {
+        toast.success(
+          `iFood vinculado! Loja descoberta automaticamente: ${json.discoveredMerchantName}`
+        );
+      } else {
+        toast.success('Aplicativo iFood autorizado com sucesso!');
+      }
+      setUserCodeModalOpen(false);
+      setIfoodAuthCodeInput('');
+      onRefresh();
+    } catch {
+      toast.error('Erro ao confirmar código de autorização iFood.');
+    } finally {
+      setExchangingAuthCode(false);
+    }
+  };
+
   const handleTestIfoodOAuth = async () => {
     setTestingIfood(true);
     try {
@@ -202,15 +283,21 @@ export function IntegrationsTab({
       const json = await res.json();
       if (!res.ok) {
         toast.error(json.error || 'Falha na autenticação OAuth2 do iFood.');
+        if (json.diagnosticCode === 'DISTRIBUTED_FLOW_REQUIRED') {
+          setUserCodeModalOpen(true);
+        }
         onRefresh();
         return;
       }
+      const regionInfo = json.serverRegion ? ` [${json.serverRegion}]` : '';
       if (json.discoveredMerchantName) {
         toast.success(
-          `iFood conectado! Loja descoberta automaticamente: ${json.discoveredMerchantName}`
+          `iFood conectado${regionInfo}! Loja descoberta automaticamente: ${json.discoveredMerchantName}`
         );
       } else {
-        toast.success('Conexão OAuth2 com iFood Merchant API autenticada!');
+        toast.success(
+          `Conexão OAuth2 com iFood Merchant API autenticada${regionInfo}!`
+        );
       }
       onRefresh();
     } catch {
@@ -426,8 +513,13 @@ export function IntegrationsTab({
         {MARKETPLACE_CARDS.map((card) => {
           const st = integrations.find((i) => i.channel === card.channel);
           const isConnected = st?.status === 'connected';
+          const hasSavedOAuth = Boolean(
+            st?.client_id && st?.has_client_secret
+          );
           const isConfigured =
-            isConnected || st?.status === 'configured_pending_activation';
+            isConnected ||
+            hasSavedOAuth ||
+            st?.status === 'configured_pending_activation';
           const hasError = st?.status === 'error';
 
           return (
@@ -494,7 +586,7 @@ export function IntegrationsTab({
                     {st.last_error}
                   </p>
                 )}
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Button
                     type="button"
                     variant="outline"
@@ -505,21 +597,33 @@ export function IntegrationsTab({
                     <Lock className="mr-1.5 size-3.5" />
                     {isConfigured ? 'Credenciais' : 'Configurar'}
                   </Button>
-                  {card.channel === 'IFOOD' && isConfigured && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      onClick={handleTestIfoodOAuth}
-                      disabled={testingIfood}
-                    >
-                      {testingIfood ? (
-                        <Loader2 className="mr-1 size-3.5 animate-spin" />
-                      ) : (
-                        <ShieldCheck className="mr-1 size-3.5" />
-                      )}
-                      Testar OAuth2
-                    </Button>
+                  {card.channel === 'IFOOD' && hasSavedOAuth && (
+                    <>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={handleTestIfoodOAuth}
+                        disabled={testingIfood}
+                      >
+                        {testingIfood ? (
+                          <Loader2 className="mr-1 size-3.5 animate-spin" />
+                        ) : (
+                          <ShieldCheck className="mr-1 size-3.5" />
+                        )}
+                        Testar OAuth2
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        title="Usar apenas se o aplicativo iFood for Distribuído (autorização por código de loja)"
+                        onClick={() => setUserCodeModalOpen(true)}
+                      >
+                        <KeyRound className="mr-1 size-3.5" />
+                        Código Loja
+                      </Button>
+                    </>
                   )}
                 </div>
               </CardContent>
@@ -964,6 +1068,99 @@ export function IntegrationsTab({
                 <Loader2 className="mr-2 size-4 animate-spin" />
               )}
               Salvar Criptografado
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal Fluxo Distribuído iFood (userCode + authorizationCode) */}
+      <Dialog open={userCodeModalOpen} onOpenChange={setUserCodeModalOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Autorizar Loja via Código iFood (userCode)</DialogTitle>
+            <DialogDescription>
+              Use este assistente apenas quando o aplicativo no iFood Developer
+              for do tipo <strong>Distribuído</strong> (que exige vínculo por
+              código no Portal do Parceiro). Aplicativos{' '}
+              <strong>Centralizados</strong> conectam direto em{' '}
+              <em>Testar OAuth2</em>.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 py-1 text-xs">
+            <div className="bg-muted/40 border-border space-y-2 rounded-lg border p-3">
+              <p className="font-medium">
+                1. Gere o código de vínculo para o Portal do Parceiro iFood:
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                className="w-full"
+                onClick={handleGenerateIfoodUserCode}
+                disabled={generatingUserCode}
+              >
+                {generatingUserCode ? (
+                  <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                ) : (
+                  <KeyRound className="mr-1.5 size-3.5" />
+                )}
+                Gerar Código de Vínculo (userCode)
+              </Button>
+
+              {ifoodUserCode && (
+                <div className="bg-background border-border mt-2 space-y-2 rounded-md border p-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Seu código:</span>
+                    <span className="font-mono text-sm font-bold tracking-wider">
+                      {ifoodUserCode}
+                    </span>
+                  </div>
+                  {ifoodVerificationUrl && (
+                    <a
+                      href={ifoodVerificationUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-primary inline-flex items-center gap-1 font-medium underline"
+                    >
+                      Abrir Portal do Parceiro iFood para autorizar
+                      <ExternalLink className="size-3" />
+                    </a>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="ifood-auth-code" className="text-xs">
+                2. Cole o Código de Autorização exibido pelo Portal do Parceiro:
+              </Label>
+              <Input
+                id="ifood-auth-code"
+                placeholder="Ex: XXXX-XXXX"
+                value={ifoodAuthCodeInput}
+                onChange={(e) => setIfoodAuthCodeInput(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setUserCodeModalOpen(false)}
+            >
+              Fechar
+            </Button>
+            <Button
+              type="button"
+              onClick={handleConfirmIfoodAuthCode}
+              disabled={exchangingAuthCode || !ifoodEncryptedVerifier}
+            >
+              {exchangingAuthCode && (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+              )}
+              Confirmar Autorização
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -28,6 +28,22 @@ export interface ChannelAuthResult {
   fromCache: boolean;
 }
 
+export type IfoodErrorDiagnosticCode =
+  | 'CLOUDFRONT_WAF_BLOCK'
+  | 'INVALID_CREDENTIALS'
+  | 'CLIENT_NOT_FOUND'
+  | 'DISTRIBUTED_FLOW_REQUIRED'
+  | 'MERCHANT_FORBIDDEN'
+  | 'UPSTREAM_ERROR';
+
+export interface IfoodUserCodeResponseDto {
+  userCode: string;
+  authorizationCodeVerifier: string;
+  verificationUrl: string;
+  verificationUrlComplete: string;
+  expiresIn: number;
+}
+
 export interface ConnectorPaginationParams {
   page?: number;
   size?: number;

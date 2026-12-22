@@ -6,6 +6,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { loadAccountComputedCatalog } from '@/lib/finance/order-snapshot';
 import type { FinancialLedgerEvent } from '@/lib/finance/types';
 import {
+  decryptChannelSecret,
   encryptChannelSecret,
   IFOOD_MAX_PAGES_SAFETY_LIMIT,
   IfoodApiError,
@@ -153,6 +154,104 @@ export async function testIfoodConnection(
         .discoverMerchants({
           ...creds,
           accessTokenEncrypted: encryptChannelSecret(auth.accessToken),
+          tokenExpiresAt: auth.expiresAtIso,
+        })
+        .catch(() => []);
+      if (merchants.length > 0) {
+        discoveredMerchantId = merchants[0].id;
+        discoveredMerchantName = merchants[0].name;
+        await db
+          .from('financial_channel_credentials')
+          .update({ merchant_id: discoveredMerchantId })
+          .eq('account_id', accountId)
+          .eq('channel', 'IFOOD');
+      }
+    }
+
+    await persistAuthTokenAndStatus(db, accountId, auth);
+    return {
+      connected: true,
+      expiresAtIso: auth.expiresAtIso,
+      discoveredMerchantId,
+      discoveredMerchantName,
+    };
+  } catch (err) {
+    await persistSyncError(db, accountId, err);
+    throw err;
+  }
+}
+
+/**
+ * Fluxo Distribuído iFood (Passo 1): gera `userCode` + `verificationUrlComplete`
+ * e retorna o `authorizationCodeVerifier` encriptado com AES-256-GCM.
+ */
+export async function startIfoodDistributedAuth(
+  db: SupabaseClient,
+  accountId: string,
+  connector: IfoodFinancialConnector = new IfoodFinancialConnector()
+): Promise<{
+  userCode: string;
+  verificationUrl: string;
+  verificationUrlComplete: string;
+  expiresIn: number;
+  encryptedVerifier: string;
+}> {
+  const creds = await loadIfoodCredentialsRecord(db, accountId, {
+    allowMissingMerchantId: true,
+  });
+  const res = await connector.requestUserCode(creds.clientId);
+  return {
+    userCode: res.userCode,
+    verificationUrl: res.verificationUrl,
+    verificationUrlComplete: res.verificationUrlComplete,
+    expiresIn: res.expiresIn,
+    encryptedVerifier: encryptChannelSecret(res.authorizationCodeVerifier),
+  };
+}
+
+/**
+ * Fluxo Distribuído iFood (Passo 2): troca o `authorizationCode` informado pelo Portal do Parceiro
+ * por `accessToken` + `refreshToken`, grava encriptado e descobre o `merchant_id` automaticamente.
+ */
+export async function completeIfoodDistributedAuth(
+  db: SupabaseClient,
+  accountId: string,
+  params: {
+    authorizationCode: string;
+    encryptedVerifier: string;
+  },
+  connector: IfoodFinancialConnector = new IfoodFinancialConnector()
+): Promise<{
+  connected: true;
+  expiresAtIso: string;
+  discoveredMerchantId: string | null;
+  discoveredMerchantName: string | null;
+}> {
+  const creds = await loadIfoodCredentialsRecord(db, accountId, {
+    allowMissingMerchantId: true,
+  });
+  try {
+    const verifier = decryptChannelSecret(params.encryptedVerifier);
+    const auth = await connector.exchangeAuthorizationCode({
+      accountId,
+      merchantId: creds.merchantId,
+      clientId: creds.clientId,
+      clientSecretEncrypted: creds.clientSecretEncrypted,
+      authorizationCode: params.authorizationCode,
+      authorizationCodeVerifier: verifier,
+    });
+
+    let discoveredMerchantId: string | null = creds.merchantId || null;
+    let discoveredMerchantName: string | null = null;
+
+    if (!discoveredMerchantId) {
+      const merchants = await connector
+        .discoverMerchants({
+          ...creds,
+          accessTokenEncrypted: encryptChannelSecret(auth.accessToken),
+          refreshTokenEncrypted: auth.refreshToken
+            ? encryptChannelSecret(auth.refreshToken)
+            : null,
           tokenExpiresAt: auth.expiresAtIso,
         })
         .catch(() => []);
