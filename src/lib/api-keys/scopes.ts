@@ -22,6 +22,8 @@ export const API_SCOPES = [
   'broadcasts:send',
   'webhooks:manage',
   'menu:read',
+  'finance:read',
+  'finance:write',
 ] as const;
 
 export type ApiScope = (typeof API_SCOPES)[number];
@@ -36,6 +38,10 @@ export const SCOPE_DESCRIPTIONS: Record<ApiScope, string> = {
   'broadcasts:send': 'Launch broadcast campaigns',
   'webhooks:manage': 'Register and manage outbound event webhooks',
   'menu:read': 'Read menu items and availability',
+  'finance:read':
+    'Read financial summary, DRE, purchases vs theoretical CMV and ingredients',
+  'finance:write':
+    'Register purchases/expenses and update ingredient purchase costs (e.g. Hermes Agent)',
 };
 
 /** Type-narrow an unknown value into a valid `ApiScope`. */

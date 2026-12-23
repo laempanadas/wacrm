@@ -565,6 +565,130 @@ export function DreTab({
               </Table>
             </CardContent>
           </Card>
+
+          {/* Cruzamento de Compras Reais (Hermes / Notas) vs. CMV Teórico + Ponto de Equilíbrio */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <AlertTriangle className="text-primary size-4" />
+                  Cruzamento: Compras Reais (Notas / Hermes) vs. CMV Teórico
+                </CardTitle>
+                <CardDescription>
+                  Compara tudo que foi comprado em insumos/bebidas (categorias
+                  3.01 e 3.02) com o consumo teórico calculado pelas fichas
+                  técnicas dos pedidos vendidos.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3 text-xs">
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="bg-muted/40 rounded-lg p-2.5">
+                    <span className="text-muted-foreground block">
+                      CMV Teórico (Vendas)
+                    </span>
+                    <strong className="mt-0.5 block text-sm">
+                      {formatCentsBRL(dre.theoreticalCmvCents)}
+                    </strong>
+                  </div>
+                  <div className="bg-muted/40 rounded-lg p-2.5">
+                    <span className="text-muted-foreground block">
+                      Compras Lançadas
+                    </span>
+                    <strong className="mt-0.5 block text-sm">
+                      {formatCentsBRL(dre.purchasesCmvCents)}
+                    </strong>
+                  </div>
+                  <div className="bg-muted/40 rounded-lg p-2.5">
+                    <span className="text-muted-foreground block">
+                      Desvio (Compras - CMV)
+                    </span>
+                    <strong
+                      className={cn(
+                        'mt-0.5 block text-sm',
+                        dre.cmvGapCents >
+                          Math.max(5000, Math.round(dre.theoreticalCmvCents * 0.15))
+                          ? 'text-amber-500'
+                          : 'text-emerald-500'
+                      )}
+                    >
+                      {dre.cmvGapCents > 0 ? '+' : ''}
+                      {formatCentsBRL(dre.cmvGapCents)}
+                    </strong>
+                  </div>
+                </div>
+                <p className="text-muted-foreground">
+                  {dre.purchasesCmvCents === 0 && dre.theoreticalCmvCents === 0
+                    ? 'Lance compras (ou integre o Agente Hermes via API Key) e fichas técnicas para ativar a auditoria de cozinha.'
+                    : dre.cmvGapCents >
+                        Math.max(5000, Math.round(dre.theoreticalCmvCents * 0.15))
+                      ? 'Atenção: as compras de insumos superaram o consumo teórico das vendas em mais de 15% — verifique se houve formação de estoque ou desperdício/perda na cozinha.'
+                      : dre.cmvGapCents <
+                          -Math.max(5000, Math.round(dre.theoreticalCmvCents * 0.15))
+                        ? 'Consumo de estoque: as vendas consumiram insumos comprados em períodos anteriores.'
+                        : 'Saudável: volume de compras alinhado com o consumo teórico das fichas técnicas.'}
+                </p>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Target className="text-primary size-4" />
+                  Ponto de Equilíbrio (Break-Even) & Prime Cost
+                </CardTitle>
+                <CardDescription>
+                  Quanto a operação precisa faturar para pagar 100% dos custos
+                  fixos e peso de CMV + Folha sobre a receita líquida.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3 text-xs">
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="bg-muted/40 rounded-lg p-2.5">
+                    <span className="text-muted-foreground block">
+                      Faturamento Equilíbrio
+                    </span>
+                    <strong className="mt-0.5 block text-sm">
+                      {dre.breakEvenRevenueCents !== null
+                        ? formatCentsBRL(dre.breakEvenRevenueCents)
+                        : '—'}
+                    </strong>
+                  </div>
+                  <div className="bg-muted/40 rounded-lg p-2.5">
+                    <span className="text-muted-foreground block">
+                      Pedidos p/ Equilibrar
+                    </span>
+                    <strong className="mt-0.5 block text-sm">
+                      {dre.breakEvenOrdersCount !== null
+                        ? `${dre.breakEvenOrdersCount} ped.`
+                        : '—'}
+                    </strong>
+                  </div>
+                  <div className="bg-muted/40 rounded-lg p-2.5">
+                    <span className="text-muted-foreground block">
+                      Prime Cost (CMV+Folha)
+                    </span>
+                    <strong
+                      className={cn(
+                        'mt-0.5 block text-sm',
+                        dre.primeCostStatus === 'healthy'
+                          ? 'text-emerald-500'
+                          : dre.primeCostStatus === 'warning'
+                            ? 'text-amber-500'
+                            : 'text-destructive'
+                      )}
+                    >
+                      {dre.primeCostPctOfNetRevenue.toFixed(1)}%
+                    </strong>
+                  </div>
+                </div>
+                <p className="text-muted-foreground flex items-center gap-1.5">
+                  <CheckCircle2 className="size-3.5 shrink-0 text-emerald-500" />
+                  Meta ideal de Prime Cost em Food Service: até 60% da Receita
+                  Líquida Operacional.
+                </p>
+              </CardContent>
+            </Card>
+          </div>
         </>
       )}
     </div>
