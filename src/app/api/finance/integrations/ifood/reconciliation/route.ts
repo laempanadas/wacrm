@@ -32,6 +32,7 @@ export async function POST(request: Request) {
       typeof body?.competence_month === 'string'
         ? body.competence_month.trim()
         : '';
+    const homologationMode = body?.homologation_mode === true;
 
     if (!/^\d{4}-\d{2}$/.test(competenceMonth)) {
       return NextResponse.json(
@@ -43,7 +44,8 @@ export async function POST(request: Request) {
     const reconciliation = await triggerIfoodOnDemandReconciliation(
       supabase,
       accountId,
-      competenceMonth
+      competenceMonth,
+      { homologationMode }
     );
 
     return NextResponse.json({ reconciliation });
@@ -74,6 +76,8 @@ export async function GET(request: NextRequest) {
 
     const requestId =
       request.nextUrl.searchParams.get('requestId')?.trim() ?? '';
+    const homologationMode =
+      request.nextUrl.searchParams.get('homologation') === 'true';
     if (!requestId) {
       return NextResponse.json(
         { error: 'Informe o parâmetro requestId.' },
@@ -84,7 +88,8 @@ export async function GET(request: NextRequest) {
     const reconciliation = await checkIfoodOnDemandReconciliation(
       supabase,
       accountId,
-      requestId
+      requestId,
+      { homologationMode }
     );
 
     return NextResponse.json({ reconciliation });

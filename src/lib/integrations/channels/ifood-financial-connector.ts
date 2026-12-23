@@ -60,6 +60,8 @@ export const IFOOD_FINANCIAL_V3_BASE_URL =
 export const IFOOD_ORDER_V1_BASE_URL =
   'https://merchant-api.ifood.com.br/order/v1.0';
 export const IFOOD_MAX_EVENTS_WINDOW_DAYS = 33;
+export const IFOOD_MAX_SALES_WINDOW_DAYS = 7;
+export const IFOOD_MAX_SETTLEMENTS_WINDOW_DAYS = 30;
 export const IFOOD_MAX_PAGES_SAFETY_LIMIT = 50;
 export const IFOOD_DEFAULT_USER_AGENT =
   'LaEmpanadasCRM/1.0 (iFood-Merchant-Integration; +https://laempanadas.com.br)';
@@ -176,6 +178,18 @@ export async function parseIfoodUpstreamError(
       combinedMsg.includes('unauthorized_client') ||
       combinedMsg.includes('granttype'))
   ) {
+    if (endpoint.includes('/userCode')) {
+      return new IfoodApiError(
+        'Este aplicativo iFood é Centralizado (client_credentials) e não utiliza código de loja (userCode). Use diretamente o botão "Testar OAuth2".',
+        res.status,
+        endpoint,
+        {
+          diagnosticCode: 'UPSTREAM_ERROR',
+          upstreamCode,
+          referenceId,
+        }
+      );
+    }
     return new IfoodApiError(
       'Este aplicativo iFood usa autorização por código de loja (Fluxo Distribuído userCode). Clique em "Autorizar Loja via Código iFood" para concluir o vínculo.',
       res.status,
@@ -251,7 +265,10 @@ export function decryptChannelSecret(encryptedSecret: string): string {
   return decrypt(encryptedSecret);
 }
 
-export function validateIfood33DayWindow(range: DateWindowRange): void {
+export function validateIfoodWindow(
+  range: DateWindowRange,
+  maxWindowDays: number
+): void {
   const start = new Date(`${range.beginDate}T00:00:00Z`);
   const end = new Date(`${range.endDate}T00:00:00Z`);
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
@@ -264,11 +281,25 @@ export function validateIfood33DayWindow(range: DateWindowRange): void {
   }
   const inclusiveDays =
     Math.floor((end.getTime() - start.getTime()) / 86_400_000) + 1;
-  if (inclusiveDays > IFOOD_MAX_EVENTS_WINDOW_DAYS) {
+  if (inclusiveDays > maxWindowDays) {
     throw new Error(
-      `A API iFood Financial v3.0 permite janela máxima de ${IFOOD_MAX_EVENTS_WINDOW_DAYS} dias por requisição (solicitado: ${inclusiveDays} dias). Use splitDateRangeIntoIfoodWindows().`
+      `A API iFood Financial v3.0 permite janela máxima de ${maxWindowDays} dias por requisição (solicitado: ${inclusiveDays} dias). Use splitDateRangeIntoIfoodWindows().`
     );
   }
+}
+
+export function validateIfood33DayWindow(range: DateWindowRange): void {
+  validateIfoodWindow(range, IFOOD_MAX_EVENTS_WINDOW_DAYS);
+}
+
+function extractMaxAllowedDaysFromError(err: unknown): number | null {
+  if (!(err instanceof Error)) return null;
+  const match = err.message.match(
+    /maximum allowed search range is\s+(\d+)\s+days/i
+  );
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) && parsed >= 2 ? parsed : null;
 }
 
 export function splitDateRangeIntoIfoodWindows(
@@ -547,6 +578,7 @@ export interface IfoodConnectorOptions {
   orderBaseUrl?: string;
   requestTimeoutMs?: number;
   maxRetries?: number;
+  homologationMode?: boolean;
 }
 
 export class IfoodFinancialConnector
@@ -566,6 +598,7 @@ export class IfoodFinancialConnector
   readonly authUrl: string;
   readonly userCodeUrl: string;
   readonly maxEventsWindowDays = IFOOD_MAX_EVENTS_WINDOW_DAYS;
+  readonly homologationMode: boolean;
 
   private readonly fetchFn: typeof fetch;
   private readonly requestTimeoutMs: number;
@@ -589,6 +622,7 @@ export class IfoodFinancialConnector
     this.orderBaseUrl = options?.orderBaseUrl ?? `${origin}/order/v1.0`;
     this.requestTimeoutMs = options?.requestTimeoutMs ?? 25_000;
     this.maxRetries = options?.maxRetries ?? 2;
+    this.homologationMode = Boolean(options?.homologationMode);
   }
 
   private buildCacheKey(creds: EncryptedChannelCredentialsRecord): string {
@@ -949,6 +983,9 @@ export class IfoodFinancialConnector
         method: init?.method ?? 'GET',
         headers: {
           Accept: 'application/json',
+          ...(this.homologationMode
+            ? { 'x-request-homologation': 'true' }
+            : {}),
           ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
           ...(init?.headers ?? {}),
           Authorization: `Bearer ${auth.accessToken}`,
@@ -1016,7 +1053,7 @@ export class IfoodFinancialConnector
     range: DateWindowRange,
     pagination?: ConnectorPaginationParams
   ): Promise<ConnectorPaginatedResult<IfoodSaleV3Dto>> {
-    validateIfood33DayWindow(range);
+    validateIfoodWindow(range, 8);
     const page = Math.max(1, pagination?.page ?? 1);
     const size = Math.min(200, Math.max(1, pagination?.size ?? 100));
     const merchantId = encodeURIComponent(credentials.merchantId.trim());
@@ -1227,8 +1264,8 @@ export class IfoodFinancialConnector
     const merchantId = encodeURIComponent(credentials.merchantId.trim());
 
     const qs = new URLSearchParams({
-      beginAnticipationDate: range.beginDate,
-      endAnticipationDate: range.endDate,
+      beginCalculationDate: range.beginDate,
+      endCalculationDate: range.endDate,
       page: String(page),
       size: String(size),
     });
@@ -1247,7 +1284,10 @@ export class IfoodFinancialConnector
       ['anticipations'],
       (r, idx) => {
         const payDate = toIsoDateStr(
-          r.paymentDate ?? r.requestedAt,
+          r.anticipatedPaymentDate ??
+            r.paymentDate ??
+            r.calculationDate ??
+            r.requestedAt,
           range.beginDate
         );
         return {
@@ -1276,15 +1316,32 @@ export class IfoodFinancialConnector
     const merchantId = encodeURIComponent(credentials.merchantId.trim());
     const url = `${this.apiBaseUrl}/merchants/${merchantId}/reconciliation/on-demand`;
 
-    const raw = (await this.authorizedJsonRequest(
-      credentials,
-      url,
-      '/financial/v3.0/reconciliation/on-demand',
-      {
-        method: 'POST',
-        body: JSON.stringify({ competencePeriod: competenceMonth }),
+    let raw: Record<string, unknown>;
+    try {
+      raw = (await this.authorizedJsonRequest(
+        credentials,
+        url,
+        '/financial/v3.0/reconciliation/on-demand',
+        {
+          method: 'POST',
+          body: JSON.stringify({ competence: competenceMonth }),
+        }
+      )) as Record<string, unknown>;
+    } catch (err) {
+      if (err instanceof IfoodApiError && err.status === 400) {
+        raw = (await this.authorizedJsonRequest(
+          credentials,
+          url,
+          '/financial/v3.0/reconciliation/on-demand',
+          {
+            method: 'POST',
+            body: JSON.stringify({ competencePeriod: competenceMonth }),
+          }
+        )) as Record<string, unknown>;
+      } else {
+        throw err;
       }
-    )) as Record<string, unknown>;
+    }
 
     return {
       requestId: String(raw.requestId ?? raw.id ?? ''),
@@ -1397,6 +1454,52 @@ export class IfoodFinancialConnector
     };
   }
 
+  private async paginateAcrossAdaptiveWindows<T>(
+    beginDate: string,
+    endDate: string,
+    initialMaxWindowDays: number,
+    fetchPageFn: (
+      win: DateWindowRange,
+      page: number
+    ) => Promise<ConnectorPaginatedResult<T>>
+  ): Promise<{ windowsProcessed: number; items: T[] }> {
+    let windowDays = initialMaxWindowDays;
+
+    for (let retrySplit = 0; retrySplit < 2; retrySplit++) {
+      const windows = splitDateRangeIntoIfoodWindows(
+        beginDate,
+        endDate,
+        windowDays
+      );
+      const all: T[] = [];
+      try {
+        for (const win of windows) {
+          let page = 1;
+          while (page <= IFOOD_MAX_PAGES_SAFETY_LIMIT) {
+            const res = await fetchPageFn(win, page);
+            all.push(...res.items);
+            if (!res.hasNextPage || res.items.length === 0) break;
+            page += 1;
+          }
+        }
+        return { windowsProcessed: windows.length, items: all };
+      } catch (err) {
+        const upstreamMaxDays = extractMaxAllowedDaysFromError(err);
+        if (
+          retrySplit === 0 &&
+          upstreamMaxDays !== null &&
+          upstreamMaxDays - 1 < windowDays
+        ) {
+          windowDays = Math.max(1, upstreamMaxDays - 1);
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    return { windowsProcessed: 0, items: [] };
+  }
+
   /** Percorre todas as janelas de <= 33 dias e todas as páginas de `/financial-events`. */
   async fetchAllFinancialEventsAcrossWindows(
     credentials: EncryptedChannelCredentialsRecord,
@@ -1406,48 +1509,61 @@ export class IfoodFinancialConnector
     windowsProcessed: number;
     events: IfoodFinancialEventV3Dto[];
   }> {
-    const windows = splitDateRangeIntoIfoodWindows(beginDate, endDate);
-    const all: IfoodFinancialEventV3Dto[] = [];
-
-    for (const win of windows) {
-      let page = 1;
-      while (page <= IFOOD_MAX_PAGES_SAFETY_LIMIT) {
-        const res = await this.fetchFinancialEvents(credentials, win, {
-          page,
-          size: 100,
-        });
-        all.push(...res.items);
-        if (!res.hasNextPage || res.items.length === 0) break;
-        page += 1;
-      }
-    }
-
-    return { windowsProcessed: windows.length, events: all };
+    const res = await this.paginateAcrossAdaptiveWindows(
+      beginDate,
+      endDate,
+      IFOOD_MAX_EVENTS_WINDOW_DAYS,
+      (win, page) =>
+        this.fetchFinancialEvents(credentials, win, { page, size: 100 })
+    );
+    return { windowsProcessed: res.windowsProcessed, events: res.items };
   }
 
-  /** Percorre todas as janelas de <= 33 dias e todas as páginas de `/sales`. */
+  /** Percorre todas as janelas de <= 7 dias (limite iFood `/sales` = 8 dias) e todas as páginas de `/sales`. */
   async fetchAllSalesAcrossWindows(
     credentials: EncryptedChannelCredentialsRecord,
     beginDate: string,
     endDate: string
   ): Promise<IfoodSaleV3Dto[]> {
-    const windows = splitDateRangeIntoIfoodWindows(beginDate, endDate);
-    const all: IfoodSaleV3Dto[] = [];
+    const res = await this.paginateAcrossAdaptiveWindows(
+      beginDate,
+      endDate,
+      IFOOD_MAX_SALES_WINDOW_DAYS,
+      (win, page) => this.fetchSales(credentials, win, { page, size: 100 })
+    );
+    return res.items;
+  }
 
-    for (const win of windows) {
-      let page = 1;
-      while (page <= IFOOD_MAX_PAGES_SAFETY_LIMIT) {
-        const res = await this.fetchSales(credentials, win, {
-          page,
-          size: 100,
-        });
-        all.push(...res.items);
-        if (!res.hasNextPage || res.items.length === 0) break;
-        page += 1;
-      }
-    }
+  /** Percorre janelas de <= 30 dias (com auto-ajuste adaptativo) e todas as páginas de `/settlements`. */
+  async fetchAllSettlementsAcrossWindows(
+    credentials: EncryptedChannelCredentialsRecord,
+    beginDate: string,
+    endDate: string
+  ): Promise<IfoodSettlementV3Dto[]> {
+    const res = await this.paginateAcrossAdaptiveWindows(
+      beginDate,
+      endDate,
+      IFOOD_MAX_SETTLEMENTS_WINDOW_DAYS,
+      (win, page) =>
+        this.fetchSettlements(credentials, win, { page, size: 100 })
+    );
+    return res.items;
+  }
 
-    return all;
+  /** Percorre janelas de <= 30 dias (com auto-ajuste adaptativo) e todas as páginas de `/anticipations`. */
+  async fetchAllAnticipationsAcrossWindows(
+    credentials: EncryptedChannelCredentialsRecord,
+    beginDate: string,
+    endDate: string
+  ): Promise<IfoodAnticipationV3Dto[]> {
+    const res = await this.paginateAcrossAdaptiveWindows(
+      beginDate,
+      endDate,
+      IFOOD_MAX_SETTLEMENTS_WINDOW_DAYS,
+      (win, page) =>
+        this.fetchAnticipations(credentials, win, { page, size: 100 })
+    );
+    return res.items;
   }
 
   normalizeToLedgerEvents(

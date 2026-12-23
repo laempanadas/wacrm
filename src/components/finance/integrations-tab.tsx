@@ -125,6 +125,7 @@ export function IntegrationsTab({
   const [syncBeginDate, setSyncBeginDate] = useState(firstOfMonth);
   const [syncEndDate, setSyncEndDate] = useState(today);
   const [enrichCmv, setEnrichCmv] = useState(true);
+  const [homologationMode, setHomologationMode] = useState(false);
   const [syncingIfood, setSyncingIfood] = useState(false);
   const [lastSyncSummary, setLastSyncSummary] =
     useState<IfoodSyncSummary | null>(null);
@@ -317,6 +318,7 @@ export function IntegrationsTab({
           begin_date: syncBeginDate,
           end_date: syncEndDate,
           enrich_cmv: enrichCmv,
+          homologation_mode: homologationMode,
         }),
       });
       const json = await res.json();
@@ -346,7 +348,10 @@ export function IntegrationsTab({
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ competence_month: reconMonth }),
+          body: JSON.stringify({
+            competence_month: reconMonth,
+            homologation_mode: homologationMode,
+          }),
         }
       );
       const json = await res.json();
@@ -373,7 +378,7 @@ export function IntegrationsTab({
     setLoadingRecon(true);
     try {
       const res = await fetch(
-        `/api/finance/integrations/ifood/reconciliation?requestId=${encodeURIComponent(reconRequestId.trim())}`
+        `/api/finance/integrations/ifood/reconciliation?requestId=${encodeURIComponent(reconRequestId.trim())}${homologationMode ? '&homologation=true' : ''}`
       );
       const json = await res.json();
       if (!res.ok) {
@@ -640,8 +645,9 @@ export function IntegrationsTab({
             Sincronização Automática iFood Financial v3.0 + Order API v1.0 (CMV)
           </CardTitle>
           <CardDescription>
-            Períodos maiores que 33 dias são fatiados automaticamente em janelas
-            contíguas válidas. Eventos e repasses são gravados de forma
+            Períodos longos são fatiados automaticamente nas janelas oficiais de
+            cada endpoint iFood (até 33 dias p/ eventos, 7 dias p/ vendas e 30
+            dias p/ repasses). Eventos e repasses são gravados de forma
             idempotente por <code>external_event_id</code>.
           </CardDescription>
         </CardHeader>
@@ -663,11 +669,25 @@ export function IntegrationsTab({
                 onChange={(e) => setSyncEndDate(e.target.value)}
               />
             </div>
-            <div className="flex items-center gap-2.5 pb-1 lg:col-span-3">
-              <Switch checked={enrichCmv} onCheckedChange={setEnrichCmv} />
-              <span className="text-xs">
-                Enriquecer itens/SKUs p/ CMV (Order v1.0)
-              </span>
+            <div className="space-y-2 pb-0.5 lg:col-span-3">
+              <div className="flex items-center gap-2.5">
+                <Switch checked={enrichCmv} onCheckedChange={setEnrichCmv} />
+                <span className="text-xs">
+                  Enriquecer itens/SKUs p/ CMV (Order v1.0)
+                </span>
+              </div>
+              <div className="flex items-center gap-2.5">
+                <Switch
+                  checked={homologationMode}
+                  onCheckedChange={setHomologationMode}
+                />
+                <span
+                  className="text-xs"
+                  title="Envia o cabeçalho oficial x-request-homologation: true exigido nos testes com o Aplicativo de Teste (C) antes de abrir o ticket de homologação"
+                >
+                  Modo Homologação (<code>x-request-homologation</code>)
+                </span>
+              </div>
             </div>
             <div className="lg:col-span-3">
               <Button

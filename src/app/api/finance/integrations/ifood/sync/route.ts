@@ -34,6 +34,7 @@ export async function POST(request: Request) {
     const endDate =
       typeof body?.end_date === 'string' ? body.end_date.trim() : '';
     const enrichCmv = body?.enrich_cmv !== false;
+    const homologationMode = body?.homologation_mode === true;
 
     if (!isValidIsoDate(beginDate) || !isValidIsoDate(endDate)) {
       return NextResponse.json(
@@ -53,6 +54,7 @@ export async function POST(request: Request) {
       beginDate,
       endDate,
       enrichOrderItemsCmv: enrichCmv,
+      homologationMode,
     });
 
     return NextResponse.json({ ok: true, summary });
@@ -65,8 +67,12 @@ export async function POST(request: Request) {
     }
     if (err instanceof IfoodApiError) {
       return NextResponse.json(
-        { error: err.message, upstreamStatus: err.status },
-        { status: err.status === 401 || err.status === 403 ? 400 : 502 }
+        {
+          error: err.message,
+          upstreamStatus: err.status,
+          diagnosticCode: err.diagnosticCode,
+        },
+        { status: err.status >= 400 && err.status < 500 ? 400 : 502 }
       );
     }
     return toErrorResponse(err);

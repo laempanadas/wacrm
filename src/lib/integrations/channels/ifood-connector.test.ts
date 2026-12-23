@@ -274,6 +274,8 @@ describe('Etapa 2 — IfoodFinancialConnector & Sync Orchestrator (Financial v3.
         });
       }
       if (url.pathname.endsWith('/anticipations')) {
+        expect(url.searchParams.get('beginCalculationDate')).toBe('2026-12-01');
+        expect(url.searchParams.get('endCalculationDate')).toBe('2026-12-21');
         return jsonResponse({
           hasNextPage: false,
           anticipations: [
@@ -596,5 +598,126 @@ describe('Etapa 2 — IfoodFinancialConnector & Sync Orchestrator (Financial v3.
     });
     expect(exchanged.accessToken).toBe('dist-access-tok-1');
     expect(exchanged.refreshToken).toBe('dist-refresh-tok-1');
+  });
+
+  it('chunks /sales into <=7-day windows, adapts dynamically to upstream max-day errors and sends x-request-homologation', async () => {
+    const salesWindows: string[] = [];
+    const homologationHeaders: Array<string | null> = [];
+    let settlementsCallCount = 0;
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const headers = new Headers(init?.headers);
+
+      if (url.pathname.endsWith('/oauth/token')) {
+        return jsonResponse({ accessToken: 'tok-homolog', expiresIn: 3600 });
+      }
+
+      homologationHeaders.push(headers.get('x-request-homologation'));
+
+      if (url.pathname.endsWith('/sales')) {
+        const b = url.searchParams.get('beginSalesDate')!;
+        const e = url.searchParams.get('endSalesDate')!;
+        const days =
+          Math.floor(
+            (Date.parse(`${e}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) /
+              86_400_000
+          ) + 1;
+        if (days > 8) {
+          return jsonResponse(
+            {
+              error: {
+                code: 'BadRequest',
+                message: 'The maximum allowed search range is 8 days.',
+              },
+            },
+            400,
+            { server: 'ifood-mesh' }
+          );
+        }
+        salesWindows.push(`${b}..${e}`);
+        return jsonResponse({
+          hasNextPage: false,
+          sales: [
+            {
+              orderId: `ord-${b}`,
+              orderDate: b,
+              orderStatus: 'CONCLUDED',
+              grossValue: 42,
+              netValue: 36.9,
+            },
+          ],
+        });
+      }
+
+      if (url.pathname.endsWith('/settlements')) {
+        settlementsCallCount += 1;
+        const b = url.searchParams.get('beginPaymentDate')!;
+        const e = url.searchParams.get('endPaymentDate')!;
+        const days =
+          Math.floor(
+            (Date.parse(`${e}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) /
+              86_400_000
+          ) + 1;
+        // Simula iFood reduzindo dinamicamente o limite de /settlements p/ 8 dias
+        if (days > 8) {
+          return jsonResponse(
+            {
+              error: {
+                code: 'BadRequest',
+                message: 'The maximum allowed search range is 8 days.',
+              },
+            },
+            400,
+            { server: 'ifood-mesh' }
+          );
+        }
+        return jsonResponse({
+          hasNextPage: false,
+          settlements: [
+            {
+              settlementId: `st-${b}`,
+              merchantId: 'merchant-uuid-1',
+              type: 'REPASSE',
+              amount: 100,
+              originalPaymentDate: b,
+              status: 'SCHEDULED',
+            },
+          ],
+        });
+      }
+
+      return jsonResponse({}, 404);
+    });
+
+    const connector = new IfoodFinancialConnector({
+      fetchFn: mockFetch as unknown as typeof fetch,
+      homologationMode: true,
+    });
+    const creds = makeCreds();
+
+    // 22 dias (01/12 a 22/12) -> fatiado nativamente em 4 janelas de <= 7 dias p/ /sales!
+    const sales = await connector.fetchAllSalesAcrossWindows(
+      creds,
+      '2026-12-01',
+      '2026-12-22'
+    );
+    expect(salesWindows).toEqual([
+      '2026-12-01..2026-12-07',
+      '2026-12-08..2026-12-14',
+      '2026-12-15..2026-12-21',
+      '2026-12-22..2026-12-22',
+    ]);
+    expect(sales).toHaveLength(4);
+    expect(homologationHeaders.every((h) => h === 'true')).toBe(true);
+
+    // /settlements tenta 22 dias -> recebe "maximum allowed search range is 8 days" -> auto-refatia em 4 janelas de 7 dias!
+    const settlements = await connector.fetchAllSettlementsAcrossWindows(
+      creds,
+      '2026-12-01',
+      '2026-12-22'
+    );
+    expect(settlementsCallCount).toBe(5); // 1 tentativa inicial + 4 janelas re-fatiadas
+    expect(settlements).toHaveLength(4);
   });
 });

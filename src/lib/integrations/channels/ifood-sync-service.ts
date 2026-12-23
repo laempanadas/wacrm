@@ -8,7 +8,6 @@ import type { FinancialLedgerEvent } from '@/lib/finance/types';
 import {
   decryptChannelSecret,
   encryptChannelSecret,
-  IFOOD_MAX_PAGES_SAFETY_LIMIT,
   IfoodApiError,
   IfoodFinancialConnector,
   resolveIfoodOrderCmvFromCatalog,
@@ -16,9 +15,7 @@ import {
 import type {
   ChannelAuthResult,
   EncryptedChannelCredentialsRecord,
-  IfoodAnticipationV3Dto,
   IfoodOnDemandReconciliationResponseDto,
-  IfoodSettlementV3Dto,
 } from './types';
 
 export class IfoodCredentialsMissingError extends Error {
@@ -113,16 +110,29 @@ async function persistAuthTokenAndStatus(
 async function persistSyncError(
   db: SupabaseClient,
   accountId: string,
-  err: unknown
+  err: unknown,
+  options?: { keepConnectedOnValidation?: boolean }
 ): Promise<void> {
   const message =
     err instanceof Error ? err.message.slice(0, 400) : 'Erro desconhecido';
+  const isNonAuthClientError =
+    Boolean(options?.keepConnectedOnValidation) &&
+    err instanceof IfoodApiError &&
+    err.status >= 400 &&
+    err.status < 500 &&
+    err.status !== 401 &&
+    err.status !== 403;
+
+  const patch: Record<string, unknown> = {
+    last_error: message,
+  };
+  if (!isNonAuthClientError) {
+    patch.status = 'error';
+  }
+
   await db
     .from('financial_channel_credentials')
-    .update({
-      status: 'error',
-      last_error: message,
-    })
+    .update(patch)
     .eq('account_id', accountId)
     .eq('channel', 'IFOOD');
 }
@@ -284,8 +294,16 @@ export async function triggerIfoodOnDemandReconciliation(
   db: SupabaseClient,
   accountId: string,
   competenceMonth: string,
-  connector: IfoodFinancialConnector = new IfoodFinancialConnector()
+  options?: {
+    homologationMode?: boolean;
+    connector?: IfoodFinancialConnector;
+  }
 ): Promise<IfoodOnDemandReconciliationResponseDto> {
+  const connector =
+    options?.connector ??
+    new IfoodFinancialConnector({
+      homologationMode: options?.homologationMode,
+    });
   const creds = await loadIfoodCredentialsRecord(db, accountId);
   const auth = await connector.authenticate(creds);
   await persistAuthTokenAndStatus(db, accountId, auth);
@@ -296,8 +314,16 @@ export async function checkIfoodOnDemandReconciliation(
   db: SupabaseClient,
   accountId: string,
   requestId: string,
-  connector: IfoodFinancialConnector = new IfoodFinancialConnector()
+  options?: {
+    homologationMode?: boolean;
+    connector?: IfoodFinancialConnector;
+  }
 ): Promise<IfoodOnDemandReconciliationResponseDto> {
+  const connector =
+    options?.connector ??
+    new IfoodFinancialConnector({
+      homologationMode: options?.homologationMode,
+    });
   const creds = await loadIfoodCredentialsRecord(db, accountId);
   const auth = await connector.authenticate(creds);
   await persistAuthTokenAndStatus(db, accountId, auth);
@@ -306,7 +332,7 @@ export async function checkIfoodOnDemandReconciliation(
 
 /**
  * Executa a sincronização completa do período no iFood Financial v3.0 + Order API v1.0:
- *   1. Fatie automaticamente períodos > 33 dias em janelas válidas de <= 33 dias.
+ *   1. Fatia automaticamente períodos > 33 dias em janelas válidas (<= 33d p/ events, <= 7d p/ sales, <= 30d p/ settlements).
  *   2. Busca todas as páginas de `/financial-events` (com fallback para `/sales`), `/settlements` e `/anticipations`.
  *   3. Para novos pedidos `SALE`, consulta itens/SKUs na Order API v1.0, resolve fichas técnicas e congela CMV.
  *   4. Persiste tudo de forma idempotente em `financial_ledger_events`, `financial_order_items` e `financial_settlements`.
@@ -318,11 +344,16 @@ export async function syncIfoodAccountPeriod(
     beginDate: string;
     endDate: string;
     enrichOrderItemsCmv?: boolean;
+    homologationMode?: boolean;
     maxOrderDetailsLookups?: number;
     connector?: IfoodFinancialConnector;
   }
 ): Promise<IfoodSyncSummary> {
-  const connector = params.connector ?? new IfoodFinancialConnector();
+  const connector =
+    params.connector ??
+    new IfoodFinancialConnector({
+      homologationMode: params.homologationMode,
+    });
   const creds = await loadIfoodCredentialsRecord(db, params.accountId);
 
   try {
@@ -341,7 +372,7 @@ export async function syncIfoodAccountPeriod(
       connector.normalizeToLedgerEvents(params.accountId, rawEvents);
     let usedSalesFallback = false;
 
-    // Fallback para /sales caso a loja possua vendas recentes ainda não emitidas em /financial-events
+    // Fallback para /sales (fatiado em janelas de <= 7 dias) caso a loja possua vendas recentes ainda não emitidas em /financial-events
     if (ledgerRows.length === 0) {
       const sales = await connector.fetchAllSalesAcrossWindows(
         creds,
@@ -357,33 +388,23 @@ export async function syncIfoodAccountPeriod(
       }
     }
 
-    // 2. Repasses (/settlements paginado)
-    const allSettlements: IfoodSettlementV3Dto[] = [];
-    for (let page = 1; page <= IFOOD_MAX_PAGES_SAFETY_LIMIT; page++) {
-      const sPage = await connector.fetchSettlements(
-        creds,
-        { beginDate: params.beginDate, endDate: params.endDate },
-        { page, size: 100 }
-      );
-      allSettlements.push(...sPage.items);
-      if (!sPage.hasNextPage || sPage.items.length === 0) break;
-    }
+    // 2. Repasses (/settlements fatiado e paginado)
+    const allSettlements = await connector.fetchAllSettlementsAcrossWindows(
+      creds,
+      params.beginDate,
+      params.endDate
+    );
     const settlementRows = connector.normalizeToSettlements(
       params.accountId,
       allSettlements
     );
 
-    // 3. Antecipações (/anticipations paginado -> Despesas Financeiras no DRE se ainda não vieram no ledger)
-    const allAnticipations: IfoodAnticipationV3Dto[] = [];
-    for (let page = 1; page <= IFOOD_MAX_PAGES_SAFETY_LIMIT; page++) {
-      const aPage = await connector.fetchAnticipations(
-        creds,
-        { beginDate: params.beginDate, endDate: params.endDate },
-        { page, size: 100 }
-      );
-      allAnticipations.push(...aPage.items);
-      if (!aPage.hasNextPage || aPage.items.length === 0) break;
-    }
+    // 3. Antecipações (/anticipations fatiado e paginado -> Despesas Financeiras no DRE se ainda não vieram no ledger)
+    const allAnticipations = await connector.fetchAllAnticipationsAcrossWindows(
+      creds,
+      params.beginDate,
+      params.endDate
+    );
 
     const hasExplicitAnticipationInEvents = ledgerRows.some(
       (e) => e.event_type === 'ANTICIPATION_FEE'
@@ -577,7 +598,9 @@ export async function syncIfoodAccountPeriod(
       usedSalesFallback,
     };
   } catch (err) {
-    await persistSyncError(db, params.accountId, err);
+    await persistSyncError(db, params.accountId, err, {
+      keepConnectedOnValidation: true,
+    });
     throw err;
   }
 }
