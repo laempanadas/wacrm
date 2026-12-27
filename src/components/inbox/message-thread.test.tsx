@@ -94,4 +94,10 @@ describe('MessageThread customer-session composer gate', () => {
       ])
     ).toContain('data-session-expired="false"');
   });
+  it('does not transiently lock/close the composer when a live customer message lands between 15s presence ticks', () => {
+    clock.now = Date.parse('2026-10-18T12:00:00Z');
+    expect(
+      render([message('customer', '2026-10-18T12:00:09Z')])
+    ).toContain('data-session-expired="false"');
+  });
 });

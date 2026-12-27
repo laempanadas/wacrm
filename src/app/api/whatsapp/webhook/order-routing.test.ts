@@ -727,4 +727,108 @@ describe('real WhatsApp POST and text processor ownership', () => {
     expect(mocks.ai).toHaveBeenCalledTimes(1);
     expect(mocks.payment).not.toHaveBeenCalled();
   });
+
+  it('routes a native catalog cart containing a paused menu item over a prior handoff so the engine can notify the customer instead of staying silent', async () => {
+    tables.menu_items = [
+      {
+        id: '91fc021f-7bf6-4736-a784-e96ec3483d78',
+        account_id: 'account',
+        name: 'Empanada de Chocolate ao Leite com Morango',
+        sku: 'empchocolate',
+        price: 16.9,
+        is_available: false,
+      },
+      {
+        id: 'ab49f350-c81b-49e6-84a8-9fdfc6385dee',
+        account_id: 'account',
+        name: 'Empanada de Calabresa com Cream Cheese',
+        sku: 'empcalabresa',
+        price: 14,
+        is_available: true,
+      },
+    ];
+    Object.assign(tables.conversations[0], {
+      status: 'pending',
+      ai_autoreply_disabled: true,
+      bot_pause_reason: 'order_review',
+    });
+    mocks.db.rpc.mockImplementation(async (name, args) => {
+      const resolved = resolveConversationRpc(name, args);
+      if (resolved) return resolved;
+      expect(name).toBe('handle_conversation_handoff');
+      if (args.p_new_order === true) {
+        Object.assign(tables.conversations[0], {
+          status: 'open',
+          ai_autoreply_disabled: false,
+          bot_pause_reason: null,
+        });
+        return { data: { blocked: false, resumed: true }, error: null };
+      }
+      return { data: { blocked: true }, error: null };
+    });
+
+    await deliver('luthi-paused-flavor-cart', {
+      type: 'order',
+      order: {
+        product_items: [
+          {
+            product_retailer_id: 'empchocolate',
+            quantity: 1,
+            item_price: 14,
+            currency: 'BRL',
+          },
+          {
+            product_retailer_id: 'empcalabresa',
+            quantity: 1,
+            item_price: 14,
+            currency: 'BRL',
+          },
+        ],
+      },
+    });
+
+    expect(mocks.db.rpc).toHaveBeenCalledWith(
+      'handle_conversation_handoff',
+      expect.objectContaining({ p_new_order: true })
+    );
+    expect(mocks.flow).toHaveBeenCalledTimes(1);
+    expect(mocks.payment).not.toHaveBeenCalled();
+  });
+
+  it('does not spam "Um atendente já vai te responder." when a human agent just replied seconds ago and customer answers "Valeu vizinho!"', async () => {
+    tables.order_drafts = [];
+    const resumedAt = new Date(Date.now() - 25_000).toISOString();
+    const humanSentAt = new Date(Date.now() - 8_000).toISOString();
+    Object.assign(tables.conversations[0], {
+      status: 'pending',
+      ai_autoreply_disabled: true,
+      bot_pause_reason: 'human_active',
+      bot_order_resumed_at: resumedAt,
+      last_agent_message_at: humanSentAt,
+    });
+    mocks.text.mockResolvedValue({ messageId: 'wamid-unwanted-waiting' });
+    mocks.db.rpc.mockImplementation(async (name, args) => {
+      const resolved = resolveConversationRpc(name, args);
+      if (resolved) return resolved;
+      expect(name).toBe('handle_conversation_handoff');
+      return {
+        data: {
+          blocked: true,
+          episode_id: 'ep-human-active',
+          notice: 'waiting',
+        },
+        error: null,
+      };
+    });
+
+    await deliver('valeu-vizinho', {
+      type: 'text',
+      timestamp: String(Math.floor(Date.now() / 1000)),
+      text: { body: 'Valeu vizinho!' },
+    });
+
+    expect(mocks.text).not.toHaveBeenCalled();
+    expect(mocks.flow).not.toHaveBeenCalled();
+    expect(mocks.ai).not.toHaveBeenCalled();
+  });
 });

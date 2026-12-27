@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { PEDIDO_EMPANADAS_FLOW } from './pedido-empanadas-flow';
+import { isLegacyCatalogOrderNodes } from './engine';
 import { validateFlowForActivation } from './validate';
 
 describe('PEDIDO_EMPANADAS_FLOW template', () => {
@@ -179,5 +180,26 @@ describe('PEDIDO_EMPANADAS_FLOW template', () => {
     );
     const errors = issues.filter((i) => i.severity === 'error');
     expect(errors).toEqual([]);
+  });
+
+  it('detects legacy ask_name + confirm_cartao_delivery catalog nodes for auto-upgrade while leaving modern nodes untouched', () => {
+    const legacy = new Map([
+      ['start', { node_key: 'start', node_type: 'start', config: { next_node_key: 'ask_name' } }],
+      ['ask_name', { node_key: 'ask_name', node_type: 'collect_input', config: { var_key: 'nome' } }],
+      ['confirm_cartao_delivery', { node_key: 'confirm_cartao_delivery', node_type: 'send_message', config: { text: 'Pagamento na entrega' } }],
+    ]);
+    expect(isLegacyCatalogOrderNodes(legacy)).toBe(true);
+
+    const modern = new Map(
+      PEDIDO_EMPANADAS_FLOW.nodes.map((n) => [
+        n.node_key,
+        {
+          node_key: n.node_key,
+          node_type: n.node_type,
+          config: n.config as Record<string, unknown>,
+        },
+      ])
+    );
+    expect(isLegacyCatalogOrderNodes(modern)).toBe(false);
   });
 });

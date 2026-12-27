@@ -22,4 +22,11 @@ describe('WhatsApp customer service window', () => {
     });
     expect(sessionWindow(inbound, now + 1000).expired).toBe(true);
   });
+  it('keeps the 24h window open when a realtime inbound arrives ahead of a 15s-throttled UI clock tick', () => {
+    const inbound = '2026-10-18T12:00:12Z'; // 12s newer than last 15s presence tick
+    expect(sessionWindow(inbound, now)).toMatchObject({
+      expired: false,
+      remaining: '24h remaining',
+    });
+  });
 });

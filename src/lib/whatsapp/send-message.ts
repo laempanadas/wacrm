@@ -401,7 +401,15 @@ export async function sendMessageToConversation(
     .eq('account_id', accountId);
 
   try {
-    const { error: pauseErr } = await supabaseAdmin()
+    const adminDb = supabaseAdmin();
+    const { data: activeRuns } = await adminDb
+      .from('flow_runs')
+      .select('id, conversation_id, contact_id, vars')
+      .eq('account_id', accountId)
+      .eq('contact_id', contact.id)
+      .eq('status', 'active');
+
+    const { error: pauseErr } = await adminDb
       .from('flow_runs')
       .update({
         status: 'paused_by_agent',
@@ -413,6 +421,126 @@ export async function sendMessageToConversation(
       .eq('status', 'active');
     if (pauseErr) {
       console.error('[flows] pause-on-agent-send failed:', pauseErr.message);
+    }
+
+    const catalogRun = Array.isArray(activeRuns)
+      ? activeRuns.find((r: Record<string, unknown>) => {
+          const v = r?.vars as Record<string, unknown> | undefined;
+          return (
+            v?.catalog_order_version === 1 &&
+            Array.isArray(v.itens) &&
+            v.itens.length > 0
+          );
+        })
+      : null;
+
+    if (catalogRun) {
+      const vars = catalogRun.vars as Record<string, unknown>;
+      const rawItems = vars.itens as Array<{
+        id?: string;
+        title?: string;
+        quantity?: number;
+        unitPrice?: number;
+      }>;
+      const targetConvId =
+        typeof catalogRun.conversation_id === 'string' &&
+        catalogRun.conversation_id
+          ? catalogRun.conversation_id
+          : conversationId;
+
+      const { data: existingDraft } = await adminDb
+        .from('order_drafts')
+        .select('id, state, processing_message_id')
+        .eq('account_id', accountId)
+        .eq('conversation_id', targetConvId)
+        .maybeSingle();
+
+      const existingState = existingDraft?.state as
+        | { stage?: string }
+        | undefined;
+      if (
+        !existingDraft?.processing_message_id &&
+        existingState?.stage !== 'payment_created'
+      ) {
+        const deliveryKind =
+          vars.tipo_entrega === 'retirada' || vars.delivery_type === 'retirada'
+            ? ('retirada' as const)
+            : ('delivery' as const);
+        const deliveryAddress =
+          typeof vars.endereco === 'string' && vars.endereco.trim()
+            ? vars.endereco.trim()
+            : typeof vars.address === 'string' && vars.address.trim()
+              ? vars.address.trim()
+              : undefined;
+        const items = rawItems
+          .filter(
+            (it) =>
+              typeof it?.title === 'string' &&
+              Number(it?.quantity) > 0 &&
+              Number.isFinite(Number(it?.unitPrice))
+          )
+          .map((it) => {
+            const qty = Math.trunc(Number(it.quantity));
+            const unit = Number(it.unitPrice);
+            return {
+              id: String(it.id || it.title),
+              title: String(it.title),
+              quantity: qty,
+              unitPrice: unit,
+              totalPrice: (Math.round(unit * 100) * qty) / 100,
+            };
+          });
+        const total =
+          items.reduce((sum, it) => sum + Math.round(it.totalPrice * 100), 0) /
+          100;
+        const stage =
+          vars.pedido_confirmado === 'true'
+            ? ('awaiting_restaurant' as const)
+            : deliveryKind === 'retirada' || Boolean(deliveryAddress)
+              ? ('awaiting_confirmation' as const)
+              : ('awaiting_address' as const);
+        const notes =
+          typeof vars.observacoes === 'string' &&
+          vars.observacoes.trim() &&
+          vars.observacoes.trim() !== 'Nenhuma'
+            ? [vars.observacoes.trim()]
+            : [];
+
+        if (items.length > 0) {
+          const nowIso = new Date().toISOString();
+          const draftPayload = {
+            id: String(catalogRun.id),
+            version: 1,
+            items,
+            unresolved: notes,
+            stage,
+            deliveryKind,
+            ...(deliveryAddress ? { deliveryAddress } : {}),
+            total,
+            cartUpdatedAt: nowIso,
+          };
+          if (existingDraft?.id) {
+            await adminDb
+              .from('order_drafts')
+              .update({
+                contact_id: contact.id,
+                state: draftPayload,
+                processing_message_id: null,
+                updated_at: nowIso,
+              })
+              .eq('id', existingDraft.id);
+          } else {
+            await adminDb.from('order_drafts').insert({
+              account_id: accountId,
+              conversation_id: targetConvId,
+              contact_id: contact.id,
+              state: draftPayload,
+              processing_message_id: null,
+              updated_at: nowIso,
+            });
+          }
+        }
+      }
     }
   } catch (err) {
     console.error(

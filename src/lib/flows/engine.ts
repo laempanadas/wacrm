@@ -369,6 +369,80 @@ async function isOrderAlreadyStarted(
   return count > 0;
 }
 
+export function isLegacyCatalogOrderNodes(
+  nodes: ReadonlyMap<string, { node_type: string; config: unknown }>
+): boolean {
+  if (nodes.has('pedido_recebido')) return false;
+  if (!nodes.has('ask_name') || !nodes.has('confirm_cartao_delivery')) {
+    return false;
+  }
+  for (const n of nodes.values()) {
+    if (
+      n.node_type === 'custom_action' &&
+      (n.config as { action?: unknown } | null)?.action === 'create_order_deal'
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function upgradeLegacyCatalogFlowIfNeeded(
+  db: AdminClient,
+  flow: FlowRow,
+  nodes: Map<string, FlowNodeRow>
+): Promise<Map<string, FlowNodeRow>> {
+  if (
+    flow.trigger_type !== 'catalog_order' ||
+    !isLegacyCatalogOrderNodes(nodes)
+  ) {
+    return nodes;
+  }
+  try {
+    const { count } = await db
+      .from('flow_runs')
+      .select('id', { count: 'exact', head: true })
+      .eq('flow_id', flow.id)
+      .eq('status', 'active');
+    if ((count ?? 0) > 0) return nodes;
+
+    const { error: delErr } = await db
+      .from('flow_nodes')
+      .delete()
+      .eq('flow_id', flow.id);
+    if (delErr) {
+      console.error('[engine] Falha ao remover flow_nodes legados:', delErr);
+      return nodes;
+    }
+
+    const nodeRows = PEDIDO_EMPANADAS_FLOW.nodes.map((n) => ({
+      flow_id: flow.id,
+      node_key: n.node_key,
+      node_type: n.node_type,
+      config: n.config,
+    }));
+    const { error: insErr } = await db.from('flow_nodes').insert(nodeRows);
+    if (insErr) {
+      console.error('[engine] Falha ao atualizar flow_nodes legados:', insErr);
+      return nodes;
+    }
+
+    await db
+      .from('flows')
+      .update({
+        entry_node_id: PEDIDO_EMPANADAS_FLOW.entry_node_id,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', flow.id);
+
+    flow.entry_node_id = PEDIDO_EMPANADAS_FLOW.entry_node_id;
+    return await loadAllNodes(db, flow.id);
+  } catch (err) {
+    console.error('[engine] Erro inesperado ao migrar flow legado:', err);
+    return nodes;
+  }
+}
+
 export async function ensureActiveCatalogFlow(
   db: AdminClient,
   accountId: string,
@@ -1504,7 +1578,8 @@ export async function dispatchInboundToFlows(
     if (!flow || !flow.entry_node_id) {
       return { consumed: false, outcome: 'no_match' };
     }
-    const nodes = await loadAllNodes(db, flow.id);
+    const loadedNodes = await loadAllNodes(db, flow.id);
+    const nodes = await upgradeLegacyCatalogFlowIfNeeded(db, flow, loadedNodes);
     return await startNewRun(db, flow, input, nodes);
   } catch (err) {
     console.error(

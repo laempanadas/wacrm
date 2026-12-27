@@ -252,6 +252,111 @@ describe('manual send ownership and last customer session', () => {
     ).rejects.toMatchObject({ code: 'db_error', status: 500 });
     expect(sendMocks.text).not.toHaveBeenCalled();
   });
+
+  it('snapshots an active catalog_order flow_run into order_drafts when the agent replies so the confirmation banner is not lost', async () => {
+    const insertedDrafts: Array<Record<string, unknown>> = [];
+    const inboundAt = new Date(Date.now() - 2_000).toISOString();
+
+    const from = (table: string) => {
+      let inserting = false;
+      const q = {
+        select: () => q,
+        eq: () => q,
+        order: () => q,
+        limit: () => q,
+        insert: (val: Record<string, unknown>) => {
+          inserting = true;
+          if (table === 'order_drafts') insertedDrafts.push(val);
+          return q;
+        },
+        update: () => q,
+        single: async () => ({
+          data:
+            table === 'conversations'
+              ? {
+                  id: 'cv-1',
+                  last_message_at: inboundAt,
+                  contact: { id: 'contact-1', phone: '5511999999999' },
+                }
+              : table === 'whatsapp_config'
+                ? { phone_number_id: 'phone', access_token: 'encrypted' }
+                : inserting
+                  ? { id: 'outbound' }
+                  : null,
+          error: null,
+        }),
+        maybeSingle: async () => ({
+          data:
+            table === 'messages'
+              ? { created_at: inboundAt }
+              : table === 'order_drafts'
+                ? null
+                : null,
+          error: null,
+        }),
+        then: (resolve: (r: { data: unknown; error: null }) => unknown) => {
+          const data =
+            table === 'flow_runs' && !inserting
+              ? [
+                  {
+                    id: 'run-luthi-1',
+                    conversation_id: 'cv-1',
+                    contact_id: 'contact-1',
+                    vars: {
+                      catalog_order_version: 1,
+                      total: 42.5,
+                      itens: [
+                        {
+                          id: 'd4473f80-883c-4171-a762-33d43feb2004',
+                          title: 'Empanada de Espinafre com Ricota e Tomate Seco',
+                          quantity: 1,
+                          unitPrice: 14,
+                        },
+                        {
+                          id: 'ab49f350-c81b-49e6-84a8-9fdfc6385dee',
+                          title: 'Empanada de Calabresa com Cream Cheese',
+                          quantity: 1,
+                          unitPrice: 14,
+                        },
+                        {
+                          id: '5c1c6317-c1f8-4756-8aef-af0051fdd92e',
+                          title: 'Empanada Romeu e Julieta',
+                          quantity: 1,
+                          unitPrice: 14.5,
+                        },
+                      ],
+                    },
+                  },
+                ]
+              : null;
+          return Promise.resolve({ data, error: null }).then(resolve);
+        },
+      };
+      return q;
+    };
+
+    sendMocks.adminFrom.mockImplementation(from);
+    await sendMessageToConversation({ from } as unknown as SupabaseClient, 'acct-1', {
+      conversationId: 'cv-1',
+      messageType: 'text',
+      contentText: 'vou preparar',
+    });
+
+    expect(insertedDrafts).toHaveLength(1);
+    expect(insertedDrafts[0]).toMatchObject({
+      account_id: 'acct-1',
+      conversation_id: 'cv-1',
+      contact_id: 'contact-1',
+      state: expect.objectContaining({
+        id: 'run-luthi-1',
+        stage: 'awaiting_address',
+        total: 42.5,
+        items: expect.arrayContaining([
+          expect.objectContaining({ title: 'Empanada Romeu e Julieta', unitPrice: 14.5 }),
+        ]),
+      }),
+    });
+  });
 });
 
 describe('server-side customer session gate', () => {

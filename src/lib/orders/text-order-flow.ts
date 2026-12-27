@@ -355,28 +355,36 @@ export async function processInboundHandoff(
     .eq('account_id', ctx.accountId)
     .maybeSingle();
   if (error) throw error;
+  const humanRequested = isHumanRequest(ctx.inboundText);
+  const activeHuman = hasActiveHuman(
+    conversation?.last_agent_message_at,
+    undefined,
+    conversation?.bot_order_resumed_at
+  );
   if (
-    !isHumanRequest(ctx.inboundText) &&
+    !humanRequested &&
     !conversation?.ai_autoreply_disabled &&
-    !hasActiveHuman(
-      conversation?.last_agent_message_at,
-      undefined,
-      conversation?.bot_order_resumed_at
-    ) &&
+    !activeHuman &&
     conversation?.status !== 'pending'
   )
     return false;
   let orderIntent = false;
   if (
-    !isHumanRequest(ctx.inboundText) &&
+    !humanRequested &&
     (nativeOrder || QUANTITY_CANDIDATE.test(ctx.inboundText))
   ) {
-    const catalog = await loadOrderCatalog(ctx.supabase, ctx.accountId);
+    const [catalog, unavailableCatalog] = await Promise.all([
+      loadOrderCatalog(ctx.supabase, ctx.accountId),
+      loadUnavailableMenuEntries(ctx.supabase, ctx.accountId),
+    ]);
+    const accountCatalog = [...catalog, ...unavailableCatalog];
     if (nativeOrder) {
       try {
         // Notes stay on the original inbound/flow for review. Validate the lines
-        // only here; resumption is not authorization to discard notes or charge.
-        groundCatalogOrder(nativeOrder.items, catalog);
+        // against the account catalog (active + paused) here so a cart containing
+        // a paused flavor reaches the flow engine to inform the customer which
+        // item is out of stock; checkout still validates active items only.
+        groundCatalogOrder(nativeOrder.items, accountCatalog);
         orderIntent = true;
       } catch {
         // Invalid cart follows the existing persisted handoff policy.
@@ -384,7 +392,7 @@ export async function processInboundHandoff(
     } else
       orderIntent = hasValidatedQuantifiedOrderIntent(
         newOrderText(ctx.inboundText),
-        catalog
+        accountCatalog
       );
   }
   return handleConversationHandoff({
@@ -394,7 +402,13 @@ export async function processInboundHandoff(
     contactId: ctx.contactRecord.id,
     text: ctx.inboundText,
     messageId: ctx.inboundMessageId,
-    send: (key, text) => sendAndRecord(ctx, key, text),
+    send: async (key, text) => {
+      // Do not interrupt an active live human conversation with a robotic
+      // "Um atendente já vai te responder." notice unless the customer
+      // explicitly asked for a human attendant.
+      if (activeHuman && !humanRequested) return;
+      await sendAndRecord(ctx, key, text);
+    },
     orderIntent,
   });
 }
