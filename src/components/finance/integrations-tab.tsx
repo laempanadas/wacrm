@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { toast } from 'sonner';
 import {
   Plug,
@@ -18,6 +19,7 @@ import {
   FileCheck2,
   ExternalLink,
   KeyRound,
+  Star,
 } from 'lucide-react';
 import {
   Card,
@@ -513,6 +515,29 @@ export function IntegrationsTab({
 
   return (
     <div className="space-y-6">
+      {/* Atalho Integrado para Automação de Avaliações iFood (App Separado Review API v2.0) */}
+      <div className="flex flex-col gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="space-y-1">
+          <p className="flex items-center gap-2 text-sm font-semibold">
+            <Star className="size-4 fill-amber-400 text-amber-400" />
+            Piloto Automático de Avaliações iFood (Review API v2.0 — App Separado)
+          </p>
+          <p className="text-muted-foreground text-xs">
+            Responda avaliações de 1★ a 5★ automaticamente com IA sem interferir
+            nas credenciais do aplicativo Financeiro em homologação.
+          </p>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          nativeButton={false}
+          render={<Link href="/avaliacoes" />}
+        >
+          Abrir Painel de Avaliações
+          <ExternalLink className="ml-1.5 size-3.5" />
+        </Button>
+      </div>
+
       {/* Cards de Conectores: iFood, Keeta e 99Food */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         {MARKETPLACE_CARDS.map((card) => {

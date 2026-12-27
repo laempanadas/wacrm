@@ -21,6 +21,8 @@ const pageTitles: Record<string, string> = {
   '/contacts': 'Contatos',
   '/pipelines': 'Pedidos',
   '/cardapio': 'Cardápio',
+  '/financeiro': 'Financeiro & DRE',
+  '/avaliacoes': 'Avaliações iFood',
   '/broadcasts': 'Campanhas',
   '/automations': 'Automações',
   '/settings': 'Configurações',
