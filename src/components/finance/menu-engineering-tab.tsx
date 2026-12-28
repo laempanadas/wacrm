@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import { toast } from 'sonner';
 import {
   Star,
   Zap,
@@ -11,6 +12,8 @@ import {
   Info,
   AlertTriangle,
   Store,
+  Loader2,
+  Sparkles,
 } from 'lucide-react';
 import {
   Card,
@@ -111,6 +114,34 @@ export function MenuEngineeringTab({
   const [editingItem, setEditingItem] = useState<ComputedMenuItemCost | null>(
     null
   );
+  const [bootstrapping, setBootstrapping] = useState(false);
+
+  const handleBootstrapStructure = async () => {
+    setBootstrapping(true);
+    try {
+      const res = await fetch('/api/finance/menu-costs/bootstrap', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ overwrite_existing: false }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(
+          json.error || 'Falha ao montar estrutura padrão das fichas técnicas.'
+        );
+        return;
+      }
+      const sum = json.summary;
+      toast.success(
+        `Estrutura montada! ${sum?.costSheetsCreatedCount ?? 0} ficha(s) criada(s) • CMV médio empanada: R$ ${Number(sum?.activeEmpanadaAvgCmvBrl ?? 0).toFixed(2)}`
+      );
+      onRefresh();
+    } catch {
+      toast.error('Erro de conexão ao estruturar fichas técnicas.');
+    } finally {
+      setBootstrapping(false);
+    }
+  };
 
   const categories = useMemo(() => {
     const set = new Set(computedCosts.map((c) => c.category));
@@ -208,9 +239,26 @@ export function MenuEngineeringTab({
                 </p>
               </div>
             </div>
-            <Badge variant="outline" className="shrink-0">
-              {configuredCount} / {computedCosts.length} fichas ativas
-            </Badge>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="outline" className="shrink-0">
+                {configuredCount} / {computedCosts.length} fichas ativas
+              </Badge>
+              {configuredCount < computedCosts.length && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={handleBootstrapStructure}
+                  disabled={bootstrapping}
+                >
+                  {bootstrapping ? (
+                    <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="mr-1.5 size-3.5" />
+                  )}
+                  Estruturar Fichas Padrão
+                </Button>
+              )}
+            </div>
           </CardContent>
         </Card>
 
