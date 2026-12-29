@@ -112,6 +112,14 @@ export interface KitchenReviewsDigest {
   topAlerts: Array<{ tag: string; label: string; count: number }>;
 }
 
+export interface IfoodReviewSyncPageInfo {
+  page: number;
+  pageSize: number;
+  totalCount?: number;
+  pageCount?: number;
+  hasNextPage: boolean;
+}
+
 export interface IfoodReviewSyncSummary {
   fetchedCount: number;
   autoRepliedNow: number;
@@ -123,6 +131,7 @@ export interface IfoodReviewSyncSummary {
   officialScore: number | null;
   validReviewsCount: number | null;
   totalReviewsCount: number | null;
+  pageInfo?: IfoodReviewSyncPageInfo;
 }
 
 export class IfoodReviewCredentialsMissingError extends Error {
@@ -667,6 +676,13 @@ export async function syncAndAutoReplyIfoodReviews(
     accountId: string;
     maxPages?: number;
     homologationMode?: boolean;
+    skipAutoReply?: boolean;
+    page?: number;
+    pageSize?: number;
+    dateFrom?: string;
+    dateTo?: string;
+    sort?: 'ASC' | 'DESC';
+    status?: string;
     nowMs?: number;
     aiConfigOverride?: AiConfig | null;
     connector?: IfoodReviewConnector;
@@ -700,18 +716,61 @@ export async function syncAndAutoReplyIfoodReviews(
       .fetchSummary(credentials!)
       .catch(() => null);
 
-    // 2. Busca páginas recentes de avaliações (pageSize = 50, máx 3 páginas por ciclo = 150 avaliações)
-    const maxPages = Math.min(5, Math.max(1, params.maxPages ?? 2));
+    // 2. Busca páginas de avaliações (pageSize <= 50; suporta filtro explícito p/ homologação)
+    const hasExplicitPageQuery =
+      params.page !== undefined ||
+      params.pageSize !== undefined ||
+      Boolean(params.dateFrom?.trim()) ||
+      Boolean(params.dateTo?.trim()) ||
+      Boolean(params.status?.trim());
+
     const fetchedReviews = [];
-    for (let p = 1; p <= maxPages; p++) {
+    let pageInfo: IfoodReviewSyncPageInfo | undefined;
+
+    if (hasExplicitPageQuery) {
+      const targetPage = Math.max(1, Math.trunc(params.page ?? 1));
+      const targetPageSize = Math.min(
+        50,
+        Math.max(1, Math.trunc(params.pageSize ?? 50))
+      );
       const pageRes = await connector.fetchReviews(credentials!, {
-        page: p,
-        pageSize: 50,
+        page: targetPage,
+        pageSize: targetPageSize,
         addCount: true,
-        sort: 'DESC',
+        sort: params.sort ?? 'DESC',
+        dateFrom: params.dateFrom,
+        dateTo: params.dateTo,
+        status: params.status,
       });
       fetchedReviews.push(...pageRes.reviews);
-      if (!pageRes.hasNextPage || pageRes.reviews.length === 0) break;
+      pageInfo = {
+        page: pageRes.page,
+        pageSize: pageRes.pageSize,
+        totalCount: pageRes.totalCount,
+        pageCount: pageRes.pageCount,
+        hasNextPage: pageRes.hasNextPage,
+      };
+    } else {
+      const maxPages = Math.min(5, Math.max(1, params.maxPages ?? 2));
+      for (let p = 1; p <= maxPages; p++) {
+        const pageRes = await connector.fetchReviews(credentials!, {
+          page: p,
+          pageSize: 50,
+          addCount: true,
+          sort: params.sort ?? 'DESC',
+        });
+        if (!pageInfo) {
+          pageInfo = {
+            page: pageRes.page,
+            pageSize: pageRes.pageSize,
+            totalCount: pageRes.totalCount,
+            pageCount: pageRes.pageCount,
+            hasNextPage: pageRes.hasNextPage,
+          };
+        }
+        fetchedReviews.push(...pageRes.reviews);
+        if (!pageRes.hasNextPage || pageRes.reviews.length === 0) break;
+      }
     }
 
     // 3. Carrega avaliações já existentes no banco para preservar status locais
@@ -797,12 +856,19 @@ export async function syncAndAutoReplyIfoodReviews(
             : null))
         : null;
 
-      // Caso A: Já respondida no iFood ou em ciclo anterior
+      // Caso A: Já respondida no iFood ou em ciclo anterior (exceto mock stateless NOT_REPLIED em gravação manual de homologação)
+      const reopenStatelessHomologMock =
+        Boolean(params.skipAutoReply) &&
+        homologation &&
+        !isAlreadyAnsweredUpstream &&
+        rev.status === 'NOT_REPLIED';
+
       if (
-        isAlreadyAnsweredUpstream ||
-        existing?.reply_status === 'auto_replied' ||
-        existing?.reply_status === 'manual_replied' ||
-        existing?.reply_status === 'already_replied_ifood'
+        !reopenStatelessHomologMock &&
+        (isAlreadyAnsweredUpstream ||
+          existing?.reply_status === 'auto_replied' ||
+          existing?.reply_status === 'manual_replied' ||
+          existing?.reply_status === 'already_replied_ifood')
       ) {
         alreadyRepliedCount += 1;
         const preservedStatus: ReviewReplyStatus =
@@ -908,7 +974,7 @@ export async function syncAndAutoReplyIfoodReviews(
       let nextReplyStatus: ReviewReplyStatus = 'pending';
       let scheduledAutoIso: string | null = null;
 
-      if (!settings.is_enabled) {
+      if (params.skipAutoReply || !settings.is_enabled) {
         nextReplyStatus = 'needs_approval';
         queuedForManualApprovalCount += 1;
       } else if (
@@ -1083,13 +1149,15 @@ export async function syncAndAutoReplyIfoodReviews(
     }
 
     // 6. Também verifica avaliações locais `scheduled_auto` que não vieram na 1ª página mas já venceram a carência
-    const { data: dueScheduledRows } = await db
-      .from('ifood_reviews')
-      .select('*')
-      .eq('account_id', params.accountId)
-      .eq('reply_status', 'scheduled_auto')
-      .lte('scheduled_auto_send_at', nowIso)
-      .limit(20);
+    const { data: dueScheduledRows } = params.skipAutoReply
+      ? { data: [] }
+      : await db
+          .from('ifood_reviews')
+          .select('*')
+          .eq('account_id', params.accountId)
+          .eq('reply_status', 'scheduled_auto')
+          .lte('scheduled_auto_send_at', nowIso)
+          .limit(20);
 
     for (const due of (dueScheduledRows ?? []) as Record<string, unknown>[]) {
       const extRevId = String(due.external_review_id ?? '');
@@ -1159,6 +1227,7 @@ export async function syncAndAutoReplyIfoodReviews(
         summary?.validReviewsCount ?? settings.cached_valid_reviews_count,
       totalReviewsCount:
         summary?.totalReviewsCount ?? settings.cached_total_reviews_count,
+      pageInfo,
     };
   } catch (err) {
     await persistReviewSettingsError(db, params.accountId, err);

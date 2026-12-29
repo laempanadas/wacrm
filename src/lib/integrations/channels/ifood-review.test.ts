@@ -167,6 +167,145 @@ describe('iFood Review API v2.0 Connector & Homologation Compliance', () => {
     expect(posted.reviewId).toBe('rev-1');
     expect(seenHomologHeaders.every((h) => h === 'true')).toBe(true);
   });
+
+  it('captures redacted requestLogs for OAuth, summary, ISO date-filtered reviews, 404 detail, and upstream 400/409/201 answers', async () => {
+    const secret = 'my-ultra-secret-client-secret';
+    const rawToken = 'jwt-sensitive-access-token-xyz';
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/oauth/token')) {
+        return jsonResponse({
+          accessToken: rawToken,
+          refreshToken: 'refresh-secret-999',
+          expiresIn: 3600,
+        });
+      }
+      if (url.pathname.endsWith('/summary')) {
+        return jsonResponse({
+          score: 4.8,
+          validReviewsCount: 25,
+          totalReviewsCount: 28,
+        });
+      }
+      if (url.pathname.endsWith('/reviews')) {
+        return jsonResponse({
+          total: 25,
+          pageCount: 3,
+          reviews: [
+            {
+              id: 'rev-homolog-1',
+              score: 5,
+              comment: 'Excelente!',
+              createdAt: '2026-12-25T18:00:00Z',
+              status: 'NOT_REPLIED',
+              visibility: 'PUBLIC',
+              replies: [],
+            },
+          ],
+        });
+      }
+      if (url.pathname.endsWith('/reviews/id-inexistente-404')) {
+        return jsonResponse(
+          { code: 'NotFound', message: 'Review not found' },
+          404
+        );
+      }
+      if (url.pathname.endsWith('/reviews/rev-homolog-1/answers')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { text?: string };
+        const txt = (body.text ?? '').trim();
+        if (txt.length < 10 || txt.length > 300) {
+          return jsonResponse(
+            {
+              code: 'BadRequest',
+              message: 'Answer text must contain between 10 and 300 characters',
+            },
+            400
+          );
+        }
+        return jsonResponse(
+          {
+            reviewId: 'rev-homolog-1',
+            text: txt,
+            createdAt: '2026-12-29T12:00:00Z',
+          },
+          201
+        );
+      }
+      if (url.pathname.endsWith('/reviews/rev-already-replied/answers')) {
+        return jsonResponse(
+          { code: 'Conflict', message: 'Review already has an answer' },
+          409
+        );
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const connector = new IfoodReviewConnector({
+      fetchFn: mockFetch as unknown as typeof fetch,
+      homologationMode: true,
+    });
+    const creds = makeCreds({
+      clientSecretEncrypted: encryptChannelSecret(secret),
+    });
+
+    await connector.fetchSummary(creds);
+    const filtered = await connector.fetchReviews(creds, {
+      page: 1,
+      pageSize: 10,
+      dateFrom: '2026-12-01',
+      dateTo: '2026-12-29',
+      addCount: true,
+    });
+    expect(filtered.pageSize).toBe(10);
+    expect(filtered.totalCount).toBe(25);
+
+    const notFound = await connector.fetchReviewById(
+      creds,
+      'id-inexistente-404'
+    );
+    expect(notFound).toBeNull();
+
+    // Upstream 400 com bypassLocalLengthGuard=true (gera log real no Aplicativo de Teste)
+    await expect(
+      connector.postReviewAnswer(creds, 'rev-homolog-1', 'Curto', {
+        bypassLocalLengthGuard: true,
+      })
+    ).rejects.toMatchObject({ status: 400 });
+
+    // Upstream 409
+    await expect(
+      connector.postReviewAnswer(
+        creds,
+        'rev-already-replied',
+        'Agradecemos muito pela sua avaliação!'
+      )
+    ).rejects.toMatchObject({ status: 409 });
+
+    // Upstream 201
+    await connector.postReviewAnswer(
+      creds,
+      'rev-homolog-1',
+      'Muito obrigado pela avaliação e preferência!'
+    );
+
+    const logs = connector.getRequestLogs();
+    expect(logs.length).toBe(7); // oauth + summary + reviews + 404 + 400 + 409 + 201
+
+    const reviewsLog = logs.find((l) => l.url.includes('/reviews?'));
+    expect(reviewsLog?.url).toContain('dateFrom=2026-12-01T00%3A00%3A00Z');
+    expect(reviewsLog?.url).toContain('dateTo=2026-12-29T23%3A59%3A59Z');
+    expect(reviewsLog?.homologationHeader).toBe(true);
+
+    const statuses = logs.map((l) => l.responseStatus);
+    expect(statuses).toEqual([200, 200, 200, 404, 400, 409, 201]);
+
+    // Garantia absoluta de segurança: nenhum segredo ou JWT aparece nos logs exportáveis
+    const serialized = JSON.stringify(logs);
+    expect(serialized).not.toContain(secret);
+    expect(serialized).not.toContain(rawToken);
+    expect(serialized).not.toContain('refresh-secret-999');
+  });
 });
 
 describe('iFood Review Policy Guard-rails & Kitchen Diagnostics', () => {
@@ -355,5 +494,114 @@ describe('Full Autopilot & Grace-Period Orchestration + Migration 055 PGlite', (
     );
     expect(digest.autoRepliedCount).toBe(2);
     expect(digest.topAlerts[0]?.tag).toBe('alerta_temperatura');
+  });
+
+  it('supports skipAutoReply mode for homologation video recording: prepares drafts without auto-posting answers (even for 5★)', async () => {
+    let postAnswerCalls = 0;
+    const upsertedReviews: Array<Record<string, unknown>> = [];
+    const nowMs = Date.parse('2026-12-29T12:00:00Z');
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/oauth/token')) {
+        return jsonResponse({ accessToken: 'tok-rec', expiresIn: 3600 });
+      }
+      if (url.pathname.endsWith('/summary')) {
+        return jsonResponse({
+          score: 4.9,
+          validReviewsCount: 12,
+          totalReviewsCount: 15,
+        });
+      }
+      if (url.pathname.endsWith('/reviews')) {
+        return jsonResponse({
+          total: 12,
+          pageCount: 2,
+          reviews: [
+            {
+              id: 'rev-open-5star',
+              score: 5,
+              comment: 'Massa super crocante!',
+              createdAt: '2026-12-27T18:00:00Z',
+              status: 'NOT_REPLIED',
+              visibility: 'PUBLIC',
+              replies: [],
+            },
+          ],
+        });
+      }
+      if (url.pathname.includes('/answers') && init?.method === 'POST') {
+        postAnswerCalls += 1;
+        return jsonResponse({}, 201);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const settingsRow = {
+      account_id: ACC,
+      merchant_id: 'merchant-test-store',
+      client_id: 'test-app-client-id',
+      client_secret_encrypted: encryptChannelSecret('test-app-secret'),
+      automation_mode: 'full_autopilot',
+      is_enabled: true,
+      homologation_mode: true,
+      grace_period_hours: 12,
+      brand_signature: 'Equipe La Empanadas',
+    };
+
+    const db = {
+      from: (table: string) => {
+        const q = {
+          select: () => q,
+          eq: () => q,
+          in: () => q,
+          lte: () => q,
+          limit: () => q,
+          maybeSingle: async () => ({
+            data: table === 'ifood_review_settings' ? settingsRow : null,
+            error: null,
+          }),
+          upsert: async (payload: Record<string, unknown>) => {
+            if (table === 'ifood_reviews') upsertedReviews.push(payload);
+            return { data: payload, error: null };
+          },
+          update: () => q,
+          then: (resolve: (v: { data: unknown[]; error: null }) => unknown) =>
+            Promise.resolve({ data: [], error: null }).then(resolve),
+        };
+        return q;
+      },
+    } as unknown as SupabaseClient;
+
+    const connector = new IfoodReviewConnector({
+      fetchFn: mockFetch as unknown as typeof fetch,
+      homologationMode: true,
+    });
+
+    const summary = await syncAndAutoReplyIfoodReviews(db, {
+      accountId: ACC,
+      nowMs,
+      aiConfigOverride: null,
+      connector,
+      skipAutoReply: true,
+      page: 1,
+      pageSize: 10,
+      dateFrom: '2026-12-01',
+      dateTo: '2026-12-29',
+    });
+
+    expect(postAnswerCalls).toBe(0);
+    expect(summary.autoRepliedNow).toBe(0);
+    expect(summary.queuedForManualApprovalCount).toBe(1);
+    expect(summary.pageInfo).toMatchObject({
+      page: 1,
+      pageSize: 10,
+      totalCount: 12,
+      hasNextPage: true,
+    });
+    expect(upsertedReviews[0]?.reply_status).toBe('needs_approval');
+    expect(String(upsertedReviews[0]?.ai_draft_reply ?? '').length).toBeGreaterThanOrEqual(
+      10
+    );
   });
 });

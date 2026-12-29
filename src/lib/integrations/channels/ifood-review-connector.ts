@@ -110,8 +110,116 @@ export interface IfoodPostReviewAnswerResultV2Dto {
   createdAt: string;
 }
 
+export interface IfoodHomologationRequestLogEntry {
+  id: string;
+  timestamp: string;
+  method: string;
+  url: string;
+  endpoint: string;
+  homologationHeader: boolean;
+  requestHeaders: Record<string, string>;
+  requestBody: unknown;
+  responseStatus: number;
+  durationMs: number;
+  responseBody: unknown;
+}
+
 export interface IfoodReviewConnectorOptions extends IfoodConnectorOptions {
   reviewBaseUrl?: string;
+}
+
+const SENSITIVE_LOG_KEY_RE =
+  /secret|token|password|verifier|authorization|cookie|api[-_]?key/i;
+
+function redactSensitiveLogValue(value: unknown, depth = 0): unknown {
+  if (depth > 6 || value === null || value === undefined) return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => redactSensitiveLogValue(item, depth + 1));
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (SENSITIVE_LOG_KEY_RE.test(k)) {
+        out[k] = '[REDACTED]';
+      } else {
+        out[k] = redactSensitiveLogValue(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+function redactLogHeaders(headersInit?: HeadersInit): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!headersInit) return out;
+  const headers = new Headers(headersInit);
+  headers.forEach((val, key) => {
+    if (/^authorization$/i.test(key)) {
+      out[key] = /^bearer\s+/i.test(val) ? 'Bearer [REDACTED]' : '[REDACTED]';
+    } else if (SENSITIVE_LOG_KEY_RE.test(key)) {
+      out[key] = '[REDACTED]';
+    } else {
+      out[key] = val;
+    }
+  });
+  return out;
+}
+
+function parseAndRedactRequestBody(
+  body: BodyInit | null | undefined,
+  contentType: string | null
+): unknown {
+  if (body === null || body === undefined) return null;
+  if (body instanceof URLSearchParams) {
+    const obj: Record<string, string> = {};
+    body.forEach((v, k) => {
+      obj[k] =
+        SENSITIVE_LOG_KEY_RE.test(k) || k === 'authorizationCode'
+          ? '[REDACTED]'
+          : v;
+    });
+    return obj;
+  }
+  if (typeof body !== 'string') return '[binary-body]';
+  const trimmed = body.trim();
+  if (!trimmed) return null;
+
+  if (
+    (contentType &&
+      contentType.toLowerCase().includes('application/x-www-form-urlencoded')) ||
+    (/^[\w.-]+=/.test(trimmed) && !trimmed.startsWith('{'))
+  ) {
+    const params = new URLSearchParams(trimmed);
+    const obj: Record<string, string> = {};
+    params.forEach((v, k) => {
+      obj[k] =
+        SENSITIVE_LOG_KEY_RE.test(k) || k === 'authorizationCode'
+          ? '[REDACTED]'
+          : v;
+    });
+    return obj;
+  }
+
+  try {
+    return redactSensitiveLogValue(JSON.parse(trimmed));
+  } catch {
+    return trimmed.slice(0, 1000);
+  }
+}
+
+export function normalizeIfoodReviewDateParam(
+  rawValue: string,
+  bound: 'start' | 'end'
+): string {
+  const trimmed = rawValue.trim();
+  if (!trimmed) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return bound === 'start'
+      ? `${trimmed}T00:00:00Z`
+      : `${trimmed}T23:59:59Z`;
+  }
+  return trimmed;
 }
 
 function mapRawReviewV2(raw: Record<string, unknown>): IfoodReviewV2Dto {
@@ -255,15 +363,82 @@ export class IfoodReviewConnector {
   private readonly fetchFn: typeof fetch;
   private readonly requestTimeoutMs: number;
   private readonly maxRetries: number;
+  private readonly requestLogs: IfoodHomologationRequestLogEntry[] = [];
 
   constructor(options?: IfoodReviewConnectorOptions) {
     const origin = resolveIfoodRootOrigin();
     this.reviewBaseUrl = options?.reviewBaseUrl ?? `${origin}/review/v2.0`;
     this.homologationMode = Boolean(options?.homologationMode);
-    this.fetchFn = options?.fetchFn ?? globalThis.fetch;
+    const baseFetch = options?.fetchFn ?? globalThis.fetch;
+    const tracedFetch: typeof fetch = async (input, init) => {
+      const startedAt = Date.now();
+      const timestamp = new Date(startedAt).toISOString();
+      const urlStr = String(input);
+      let endpoint = urlStr;
+      try {
+        const parsed = new URL(urlStr);
+        endpoint = parsed.pathname + parsed.search;
+      } catch {
+        // fallback para urlStr
+      }
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const headersObj = new Headers(init?.headers);
+      const homologationHeader =
+        headersObj.get('x-request-homologation') === 'true';
+      const requestHeaders = redactLogHeaders(init?.headers);
+      const requestBody = parseAndRedactRequestBody(
+        init?.body ?? null,
+        headersObj.get('content-type')
+      );
+
+      const res = await baseFetch(input, init);
+      const durationMs = Math.max(0, Date.now() - startedAt);
+      let responseBody: unknown = null;
+      try {
+        const rawText = await res.clone().text();
+        if (rawText.trim()) {
+          try {
+            responseBody = redactSensitiveLogValue(JSON.parse(rawText));
+          } catch {
+            responseBody = rawText.slice(0, 2000);
+          }
+        }
+      } catch {
+        responseBody = null;
+      }
+
+      this.requestLogs.push({
+        id: `${startedAt}-${this.requestLogs.length + 1}`,
+        timestamp,
+        method,
+        url: urlStr,
+        endpoint,
+        homologationHeader,
+        requestHeaders,
+        requestBody,
+        responseStatus: res.status,
+        durationMs,
+        responseBody,
+      });
+
+      return res;
+    };
+
+    this.fetchFn = tracedFetch;
     this.requestTimeoutMs = options?.requestTimeoutMs ?? 25_000;
     this.maxRetries = options?.maxRetries ?? 2;
-    this.authConnector = new IfoodFinancialConnector(options);
+    this.authConnector = new IfoodFinancialConnector({
+      ...options,
+      fetchFn: tracedFetch,
+    });
+  }
+
+  getRequestLogs(): IfoodHomologationRequestLogEntry[] {
+    return [...this.requestLogs];
+  }
+
+  clearRequestLogs(): void {
+    this.requestLogs.length = 0;
   }
 
   authenticate(
@@ -467,10 +642,13 @@ export class IfoodReviewConnector {
       sort: params?.sort ?? 'DESC',
     });
     if (params?.dateFrom?.trim()) {
-      qs.set('dateFrom', params.dateFrom.trim());
+      qs.set(
+        'dateFrom',
+        normalizeIfoodReviewDateParam(params.dateFrom, 'start')
+      );
     }
     if (params?.dateTo?.trim()) {
-      qs.set('dateTo', params.dateTo.trim());
+      qs.set('dateTo', normalizeIfoodReviewDateParam(params.dateTo, 'end'));
     }
     if (params?.status?.trim()) {
       qs.set('status', params.status.trim());
@@ -568,7 +746,8 @@ export class IfoodReviewConnector {
   async postReviewAnswer(
     credentials: EncryptedChannelCredentialsRecord,
     reviewId: string,
-    answerText: string
+    answerText: string,
+    options?: { bypassLocalLengthGuard?: boolean }
   ): Promise<IfoodPostReviewAnswerResultV2Dto> {
     const merchantId = encodeURIComponent(credentials.merchantId.trim());
     const safeReviewId = encodeURIComponent(reviewId.trim());
@@ -578,8 +757,9 @@ export class IfoodReviewConnector {
 
     const cleaned = answerText.trim();
     if (
-      cleaned.length < IFOOD_REVIEW_MIN_ANSWER_LENGTH ||
-      cleaned.length > IFOOD_REVIEW_MAX_ANSWER_LENGTH
+      !options?.bypassLocalLengthGuard &&
+      (cleaned.length < IFOOD_REVIEW_MIN_ANSWER_LENGTH ||
+        cleaned.length > IFOOD_REVIEW_MAX_ANSWER_LENGTH)
     ) {
       throw new IfoodApiError(
         `A resposta da avaliação no iFood deve ter entre ${IFOOD_REVIEW_MIN_ANSWER_LENGTH} e ${IFOOD_REVIEW_MAX_ANSWER_LENGTH} caracteres (atual: ${cleaned.length}).`,
