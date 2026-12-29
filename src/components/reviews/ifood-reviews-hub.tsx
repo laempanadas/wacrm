@@ -23,8 +23,6 @@ import {
   ChefHat,
   Search,
   Download,
-  Trash2,
-  Info,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/use-auth';
 import { canAccessFinance } from '@/lib/auth/roles';
@@ -176,31 +174,20 @@ export function IfoodReviewsHub() {
   const [publishingId, setPublishingId] = useState<string | null>(null);
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
 
-  // Validador rápido de GET /reviews/{reviewId} para homologação iFood v2.0
+  // Busca e modal de detalhes V2 (GET /reviews/{reviewId})
   const [lookupReviewId, setLookupReviewId] = useState('');
   const [lookingUpReview, setLookingUpReview] = useState(false);
-  const [lookupResultText, setLookupResultText] = useState<string | null>(null);
+  const [detailModalOpen, setDetailModalOpen] = useState(false);
   const [lookupDetailReview, setLookupDetailReview] =
     useState<IfoodReviewV2Dto | null>(null);
 
-  // Controles do Painel de Gravação — Homologação Oficial iFood Review v2.0
-  const defaultDateTo = useMemo(() => new Date().toISOString().slice(0, 10), []);
-  const defaultDateFrom = useMemo(() => {
-    const d = new Date(Date.now() - 30 * 86_400_000);
-    return d.toISOString().slice(0, 10);
-  }, []);
-  const [homologDateFrom, setHomologDateFrom] = useState(defaultDateFrom);
-  const [homologDateTo, setHomologDateTo] = useState(defaultDateTo);
-  const [homologPage, setHomologPage] = useState(1);
-  const [homologPageSize, setHomologPageSize] = useState(10);
-  const [homologSort, setHomologSort] = useState<'DESC' | 'ASC'>('DESC');
-  const [homologTargetReviewId, setHomologTargetReviewId] = useState('');
-  const [runningHomologTest, setRunningHomologTest] = useState<string | null>(
+  // Filtro nativo de período e paginação (GET /reviews?dateFrom&dateTo&page&pageSize<=50)
+  const [dateFromFilter, setDateFromFilter] = useState('');
+  const [dateToFilter, setDateToFilter] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [retryingConflictId, setRetryingConflictId] = useState<string | null>(
     null
   );
-  const [homologAnswerResultText, setHomologAnswerResultText] = useState<
-    string | null
-  >(null);
   const [requestLogs, setRequestLogs] = useState<
     IfoodHomologationRequestLogEntry[]
   >([]);
@@ -243,77 +230,39 @@ export function IfoodReviewsHub() {
     [logsStorageKey]
   );
 
-  const handleClearRequestLogs = () => {
-    setRequestLogs([]);
-    if (logsStorageKey && typeof window !== 'undefined') {
-      window.sessionStorage.removeItem(logsStorageKey);
-    }
-    toast.success('Console de logs limpo para nova gravação!');
-  };
-
-  const handleDownloadRequestLogs = (format: 'json' | 'txt') => {
+  const handleDownloadRequestLogs = () => {
     if (requestLogs.length === 0) {
-      toast.error(
-        'Execute ao menos uma requisição acima para gerar logs antes de baixar.'
-      );
+      toast.error('Nenhuma requisição registrada nesta sessão ainda.');
       return;
     }
     const chronological = [...requestLogs].reverse();
     const dateSlug = new Date().toISOString().slice(0, 10);
-    let content = '';
-    let mime = 'application/json;charset=utf-8';
-    let ext = 'json';
+    const content = JSON.stringify(
+      {
+        module: 'iFood Review API v2.0 — Logs de Homologação',
+        exportedAt: new Date().toISOString(),
+        merchantId: settings?.merchant_id ?? null,
+        clientId: settings?.client_id ?? null,
+        homologationMode: Boolean(settings?.homologation_mode),
+        totalRequests: chronological.length,
+        requests: chronological,
+      },
+      null,
+      2
+    );
 
-    if (format === 'json') {
-      content = JSON.stringify(
-        {
-          module: 'iFood Review API v2.0 — Logs de Homologação',
-          exportedAt: new Date().toISOString(),
-          merchantId: settings?.merchant_id ?? null,
-          clientId: settings?.client_id ?? null,
-          homologationMode: Boolean(settings?.homologation_mode),
-          totalRequests: chronological.length,
-          requests: chronological,
-        },
-        null,
-        2
-      );
-    } else {
-      mime = 'text/plain;charset=utf-8';
-      ext = 'txt';
-      content = [
-        '============================================================',
-        'iFood Review API v2.0 — Logs das Requisições do Aplicativo de Teste',
-        `Exportado em: ${new Date().toISOString()}`,
-        `Merchant ID: ${settings?.merchant_id ?? '-'}`,
-        `Client ID: ${settings?.client_id ?? '-'}`,
-        `Total de requisições capturadas: ${chronological.length}`,
-        '============================================================',
-        '',
-        ...chronological.map((entry, idx) =>
-          [
-            `[#${idx + 1}] ${entry.timestamp} | HTTP ${entry.responseStatus} (${entry.durationMs}ms)`,
-            `${entry.method} ${entry.url}`,
-            `x-request-homologation: ${entry.homologationHeader ? 'true' : 'false'}`,
-            `Request Headers: ${JSON.stringify(entry.requestHeaders)}`,
-            `Request Body: ${JSON.stringify(entry.requestBody)}`,
-            `Response Body: ${JSON.stringify(entry.responseBody)}`,
-            '------------------------------------------------------------',
-          ].join('\n')
-        ),
-      ].join('\n');
-    }
-
-    const blob = new Blob([content], { type: mime });
+    const blob = new Blob([content], {
+      type: 'application/json;charset=utf-8',
+    });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `ifood-review-v2-logs-aplicativo-teste-${dateSlug}.${ext}`;
+    a.download = `ifood-review-v2-logs-aplicativo-teste-${dateSlug}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    toast.success(`Arquivo de logs (.${ext}) baixado com sucesso!`);
+    toast.success('Arquivo JSON de logs baixado!');
   };
 
   const loadData = useCallback(async () => {
@@ -506,7 +455,17 @@ export function IfoodReviewsHub() {
     }
   };
 
-  const handleSyncAndAutoReply = async () => {
+  const handleSyncReviews = async (options?: {
+    page?: number;
+    useDateFilters?: boolean;
+  }) => {
+    const autoEnabled = settings?.is_enabled !== false;
+    const targetPage = options?.page
+      ? Math.max(1, Math.trunc(options.page))
+      : undefined;
+    if (targetPage) {
+      setCurrentPage(targetPage);
+    }
     setSyncing(true);
     try {
       const res = await fetch('/api/reviews/ifood/sync', {
@@ -514,6 +473,16 @@ export function IfoodReviewsHub() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           homologation_mode: settings?.homologation_mode ?? false,
+          skip_auto_reply: !autoEnabled,
+          ...(targetPage !== undefined || options?.useDateFilters
+            ? {
+                page: targetPage ?? currentPage,
+                page_size: 20,
+                date_from: dateFromFilter || undefined,
+                date_to: dateToFilter || undefined,
+                sort: 'DESC',
+              }
+            : {}),
         }),
       });
       const json = await res.json();
@@ -525,9 +494,15 @@ export function IfoodReviewsHub() {
       }
       const sum = json.summary as IfoodReviewSyncSummary;
       setLastSyncSummary(sum);
-      toast.success(
-        `Sincronizado! ${sum.fetchedCount} avaliação(ões) lidas e ${sum.autoRepliedNow} respondida(s) automaticamente pela IA!`
-      );
+      if (autoEnabled) {
+        toast.success(
+          `Sincronizado! ${sum.fetchedCount} avaliação(ões) lidas e ${sum.autoRepliedNow} respondida(s) automaticamente pela IA!`
+        );
+      } else {
+        toast.success(
+          `${sum.fetchedCount} avaliação(ões) sincronizadas com rascunho pronto aguardando seu envio!`
+        );
+      }
       void loadData();
     } catch {
       toast.error('Erro de rede ao sincronizar avaliações.');
@@ -536,53 +511,13 @@ export function IfoodReviewsHub() {
     }
   };
 
-  const handleHomologationFetchReviews = async (pageOverride?: number) => {
-    const targetPage = Math.max(1, Math.trunc(pageOverride ?? homologPage));
-    const safePageSize = Math.min(50, Math.max(1, Math.trunc(homologPageSize)));
-    setHomologPage(targetPage);
-    setHomologPageSize(safePageSize);
-    setSyncing(true);
-    try {
-      const res = await fetch('/api/reviews/ifood/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          homologation_mode: settings?.homologation_mode ?? true,
-          skip_auto_reply: true,
-          page: targetPage,
-          page_size: safePageSize,
-          date_from: homologDateFrom || undefined,
-          date_to: homologDateTo || undefined,
-          sort: homologSort,
-        }),
-      });
-      const json = await res.json();
-      appendRequestLogs(json.requestLogs);
-      if (!res.ok) {
-        toast.error(
-          json.error || 'Falha ao buscar avaliações em modo homologação.'
-        );
-        void loadData();
-        return;
-      }
-      const sum = json.summary as IfoodReviewSyncSummary;
-      setLastSyncSummary(sum);
-      toast.success(
-        `Página ${sum.pageInfo?.page ?? targetPage} carregada (pageSize=${sum.pageInfo?.pageSize ?? safePageSize} <= 50): ${sum.fetchedCount} avaliação(ões) prontas sem auto-resposta!`
-      );
-      void loadData();
-    } catch {
-      toast.error('Erro de rede ao buscar avaliações filtradas.');
-    } finally {
-      setSyncing(false);
-    }
-  };
-
   const handlePublishReply = async (externalReviewId: string) => {
     const text = (draftEdits[externalReviewId] ?? '').trim();
+    const isHomolog = Boolean(settings?.homologation_mode);
     if (
-      text.length < IFOOD_REVIEW_MIN_ANSWER_LENGTH ||
-      text.length > IFOOD_REVIEW_MAX_ANSWER_LENGTH
+      !isHomolog &&
+      (text.length < IFOOD_REVIEW_MIN_ANSWER_LENGTH ||
+        text.length > IFOOD_REVIEW_MAX_ANSWER_LENGTH)
     ) {
       toast.error(
         `A resposta deve ter entre ${IFOOD_REVIEW_MIN_ANSWER_LENGTH} e ${IFOOD_REVIEW_MAX_ANSWER_LENGTH} caracteres (atual: ${text.length}).`
@@ -595,19 +530,21 @@ export function IfoodReviewsHub() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          action: 'publish',
+          action: isHomolog ? 'homologation_raw_answer' : 'publish',
           external_review_id: externalReviewId,
           text,
-          homologation_mode: settings?.homologation_mode ?? false,
+          homologation_mode: isHomolog,
         }),
       });
       const json = await res.json();
       appendRequestLogs(json.requestLogs);
       if (!res.ok) {
-        toast.error(json.error || 'Não foi possível publicar a resposta.');
+        toast.error(
+          json.error || `Não foi possível publicar a resposta (HTTP ${res.status}).`
+        );
         return;
       }
-      toast.success('Resposta publicada com sucesso no iFood (201 Created)!');
+      toast.success('Resposta publicada com sucesso no iFood!');
       void loadData();
     } catch {
       toast.error('Erro de rede ao publicar resposta.');
@@ -616,87 +553,39 @@ export function IfoodReviewsHub() {
     }
   };
 
-  const handleHomologationRawAnswer = async (
-    scenario: 'short_400' | 'long_400' | 'conflict_409',
-    overrideReviewId?: string
+  const handleResendAlreadyReplied = async (
+    externalReviewId: string,
+    existingText: string
   ) => {
-    const firstReplied = reviews.find((r) =>
-      ['auto_replied', 'manual_replied', 'already_replied_ifood'].includes(
-        r.reply_status
-      )
-    )?.external_review_id;
-    const firstPending = reviews.find(
-      (r) =>
-        !['auto_replied', 'manual_replied', 'already_replied_ifood'].includes(
-          r.reply_status
-        )
-    )?.external_review_id;
-
-    const targetId = (
-      overrideReviewId?.trim() ||
-      homologTargetReviewId.trim() ||
-      (scenario === 'conflict_409'
-        ? (firstReplied ?? reviews[0]?.external_review_id ?? '')
-        : (firstPending ?? reviews[0]?.external_review_id ?? ''))
-    ).trim();
-
-    if (!targetId) {
-      toast.error(
-        'Busque as avaliações da loja de teste primeiro (ou cole um reviewId no campo do Cenário 4).'
-      );
-      return;
-    }
-
-    const payloadText =
-      scenario === 'short_400'
-        ? 'Curto'
-        : scenario === 'long_400'
-          ? 'Agradecemos imensamente sua avaliação e preferência na La Empanadas! '.repeat(
-              5
-            ).slice(0, 315)
-          : 'Muito obrigado pela sua avaliação e pelo carinho com nossa cozinha!';
-
-    setRunningHomologTest(`${scenario}:${targetId}`);
-    setHomologAnswerResultText(null);
+    setRetryingConflictId(externalReviewId);
     try {
       const res = await fetch('/api/reviews/ifood/reply', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'homologation_raw_answer',
-          external_review_id: targetId,
-          text: payloadText,
+          external_review_id: externalReviewId,
+          text:
+            existingText.trim() ||
+            'Agradecemos muito pela sua avaliação e preferência!',
           homologation_mode: settings?.homologation_mode ?? true,
         }),
       });
       const json = await res.json();
       appendRequestLogs(json.requestLogs);
-      if (res.status === 400) {
-        const msg = `HTTP 400 Bad Request validado no iFood (${payloadText.length} caracteres em reviewId "${targetId}"): ${json.error || 'Tamanho fora de 10..300 caracteres.'}`;
-        setHomologAnswerResultText(msg);
-        toast.success('Cenário HTTP 400 registrado nos logs de homologação!');
+      if (!res.ok) {
+        toast.error(
+          json.error ||
+            `Esta avaliação já foi respondida no iFood (HTTP ${res.status}).`
+        );
         return;
       }
-      if (res.status === 409) {
-        const msg = `HTTP 409 Conflict validado no iFood (reviewId "${targetId}"): ${json.error || 'Avaliação já respondida ou status inválido.'}`;
-        setHomologAnswerResultText(msg);
-        toast.success('Cenário HTTP 409 registrado nos logs de homologação!');
-        return;
-      }
-      if (res.ok) {
-        const msg = `HTTP ${res.status} Created — Resposta publicada em "${targetId}" (${payloadText.length} caracteres). Clique novamente em "Testar 409" neste mesmo ID para registrar o conflito 409!`;
-        setHomologAnswerResultText(msg);
-        toast.success('Resposta criada (201 Created)!');
-        void loadData();
-        return;
-      }
-      setHomologAnswerResultText(
-        `HTTP ${res.status}: ${json.error || 'Retorno inesperado da API iFood.'}`
-      );
+      toast.success('Resposta enviada ao iFood!');
+      void loadData();
     } catch {
-      setHomologAnswerResultText('Erro de rede ao testar POST /answers.');
+      toast.error('Erro de rede ao reenviar resposta.');
     } finally {
-      setRunningHomologTest(null);
+      setRetryingConflictId(null);
     }
   };
 
@@ -735,7 +624,6 @@ export function IfoodReviewsHub() {
       setLookupReviewId(targetId);
     }
     setLookingUpReview(true);
-    setLookupResultText(null);
     setLookupDetailReview(null);
     try {
       const res = await fetch(
@@ -744,26 +632,20 @@ export function IfoodReviewsHub() {
       const json = await res.json();
       appendRequestLogs(json.requestLogs);
       if (res.status === 404) {
-        setLookupResultText(
-          `HTTP 404 Not Found validado com sucesso: avaliação "${targetId}" não encontrada no iFood.`
+        toast.error(
+          `Avaliação "${targetId}" não encontrada no iFood (HTTP 404).`
         );
-        toast.success('Cenário HTTP 404 registrado nos logs!');
         return;
       }
       if (!res.ok) {
-        setLookupResultText(
-          `HTTP ${res.status}: ${json.error || 'Erro ao consultar avaliação.'}`
-        );
+        toast.error(json.error || `Erro ao consultar avaliação (HTTP ${res.status}).`);
         return;
       }
       const detail = (json.review ?? null) as IfoodReviewV2Dto | null;
       setLookupDetailReview(detail);
-      setLookupResultText(
-        `HTTP 200 OK — reviewId="${detail?.id ?? targetId}" | Nota: ${detail?.score}★ | Visibilidade: ${detail?.visibility} | Status: ${detail?.status}`
-      );
-      toast.success('Detalhes V2 (HTTP 200) carregados e registrados nos logs!');
+      setDetailModalOpen(true);
     } catch {
-      setLookupResultText('Falha de rede ao consultar avaliação.');
+      toast.error('Falha de rede ao consultar detalhes da avaliação.');
     } finally {
       setLookingUpReview(false);
     }
@@ -900,9 +782,9 @@ export function IfoodReviewsHub() {
             <Label
               htmlFor="review-auto-enabled-switch"
               className="cursor-pointer text-xs"
-              title="Desligue durante a gravação de homologação para que as avaliações fiquem abertas aguardando seu clique manual"
+              title="Ligado: a IA responde automaticamente. Desligado: apenas gera o rascunho e aguarda você clicar em Publicar."
             >
-              Auto-Resposta IA
+              Piloto IA
             </Label>
           </div>
 
@@ -918,11 +800,24 @@ export function IfoodReviewsHub() {
             <Label
               htmlFor="review-homolog-switch"
               className="cursor-pointer text-xs"
-              title="Abre o Painel de Gravação de Homologação e envia x-request-homologation: true nas chamadas ao iFood"
+              title="Envia o cabeçalho x-request-homologation: true nas chamadas para validação com o Aplicativo de Teste do iFood"
             >
               Homologação
             </Label>
           </div>
+
+          {settings?.homologation_mode && requestLogs.length > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleDownloadRequestLogs}
+              title="Baixar arquivo JSON com os logs das requisições feitas pelo Aplicativo de Teste"
+            >
+              <Download className="mr-1.5 size-3.5" />
+              Logs ({requestLogs.length})
+            </Button>
+          )}
 
           <Button
             type="button"
@@ -952,534 +847,23 @@ export function IfoodReviewsHub() {
             </Button>
           )}
 
-          {settings?.homologation_mode ? (
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => void handleHomologationFetchReviews(1)}
-              disabled={syncing || !hasCreds || migrationPending}
-            >
-              {syncing ? (
-                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
-              ) : (
-                <RefreshCw className="mr-1.5 size-3.5" />
-              )}
-              Buscar sem Auto-Responder
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => void handleSyncAndAutoReply()}
-              disabled={syncing || !hasCreds || migrationPending}
-            >
-              {syncing ? (
-                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
-              ) : (
-                <RefreshCw className="mr-1.5 size-3.5" />
-              )}
-              Sincronizar e Responder Agora
-            </Button>
-          )}
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => void handleSyncReviews()}
+            disabled={syncing || !hasCreds || migrationPending}
+          >
+            {syncing ? (
+              <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="mr-1.5 size-3.5" />
+            )}
+            {settings?.is_enabled === false
+              ? 'Sincronizar Avaliações'
+              : 'Sincronizar e Responder Agora'}
+          </Button>
         </div>
       </div>
-
-      {/* Painel Guiado de Gravação — Homologação Oficial iFood Review v2.0 */}
-      {settings?.homologation_mode && (
-        <Card className="border-primary/40 bg-primary/5">
-          <CardHeader className="pb-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="space-y-1">
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <ShieldCheck className="text-primary size-5" />
-                  Painel de Gravação — Homologação Oficial iFood Review API v2.0
-                </CardTitle>
-                <CardDescription className="text-xs">
-                  Cabeçalho <code>x-request-homologation: true</code> ativo. Siga
-                  os 4 cenários abaixo durante sua gravação no Loom e depois
-                  clique em <strong>Baixar Logs (.json)</strong> para enviar junto
-                  no chamado.
-                </CardDescription>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="h-8 text-xs"
-                  onClick={() => handleDownloadRequestLogs('json')}
-                  disabled={requestLogs.length === 0}
-                >
-                  <Download className="mr-1.5 size-3.5" />
-                  Baixar Logs (.json) ({requestLogs.length})
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="h-8 text-xs"
-                  onClick={() => handleDownloadRequestLogs('txt')}
-                  disabled={requestLogs.length === 0}
-                >
-                  <Download className="mr-1.5 size-3.5" />
-                  Baixar Logs (.txt)
-                </Button>
-                {requestLogs.length > 0 && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="h-8 text-xs"
-                    onClick={handleClearRequestLogs}
-                  >
-                    <Trash2 className="mr-1 size-3.5" />
-                    Limpar
-                  </Button>
-                )}
-              </div>
-            </div>
-          </CardHeader>
-
-          <CardContent className="space-y-4">
-            {/* Cenário 1 e Cenário 2 */}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-              {/* Cenário 1: GET /summary + Link da Política */}
-              <div className="bg-card space-y-2.5 rounded-xl border p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold">
-                    Cenário 1 — Sumário (`GET /summary`) &amp; Política Visível
-                  </span>
-                  <Badge variant="outline" className="text-[10px]">
-                    HTTP 200
-                  </Badge>
-                </div>
-                <p className="text-muted-foreground text-xs">
-                  Valida token OAuth2, exibe <code>score</code>,{' '}
-                  <code>validReviewsCount</code> e <code>totalReviewsCount</code>{' '}
-                  e comprova o link oficial da{' '}
-                  <a
-                    href={policyUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-primary font-semibold underline"
-                  >
-                    Política de Avaliações do iFood
-                  </a>
-                  .
-                </p>
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <span className="font-mono text-xs">
-                    Score:{' '}
-                    <strong>
-                      {settings.cached_score !== null
-                        ? Number(settings.cached_score).toFixed(2)
-                        : '—'}
-                    </strong>{' '}
-                    | Válidas:{' '}
-                    <strong>{settings.cached_valid_reviews_count ?? '—'}</strong>{' '}
-                    | Total:{' '}
-                    <strong>{settings.cached_total_reviews_count ?? '—'}</strong>
-                  </span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    className="h-8 text-xs"
-                    disabled={testingConn || !hasCreds}
-                    onClick={() => void handleTestConnection()}
-                  >
-                    {testingConn ? (
-                      <Loader2 className="mr-1.5 size-3.5 animate-spin" />
-                    ) : (
-                      <ShieldCheck className="mr-1.5 size-3.5" />
-                    )}
-                    1. Consultar `GET /summary`
-                  </Button>
-                </div>
-              </div>
-
-              {/* Cenário 2: GET /reviews com paginação pageSize <= 50 e filtro de data */}
-              <div className="bg-card space-y-2.5 rounded-xl border p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold">
-                    Cenário 2 — Listagem Paginada &amp; Filtro por Data (`GET /reviews`)
-                  </span>
-                  <Badge variant="outline" className="text-[10px]">
-                    pageSize &lt;= 50
-                  </Badge>
-                </div>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-                  <div className="space-y-1 sm:col-span-2">
-                    <Label className="text-[11px]">Data Inicial (`dateFrom`)</Label>
-                    <Input
-                      type="date"
-                      value={homologDateFrom}
-                      onChange={(e) => setHomologDateFrom(e.target.value)}
-                      className="h-8 text-xs"
-                    />
-                  </div>
-                  <div className="space-y-1 sm:col-span-2">
-                    <Label className="text-[11px]">Data Final (`dateTo`)</Label>
-                    <Input
-                      type="date"
-                      value={homologDateTo}
-                      onChange={(e) => setHomologDateTo(e.target.value)}
-                      className="h-8 text-xs"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-[11px]">Ordem</Label>
-                    <select
-                      value={homologSort}
-                      onChange={(e) =>
-                        setHomologSort(
-                          e.target.value === 'ASC' ? 'ASC' : 'DESC'
-                        )
-                      }
-                      className="border-input bg-background h-8 w-full rounded-md border px-2 text-xs"
-                    >
-                      <option value="DESC">DESC</option>
-                      <option value="ASC">ASC</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-end justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <div className="w-20 space-y-1">
-                      <Label className="text-[11px]">Página (`page`)</Label>
-                      <Input
-                        type="number"
-                        min={1}
-                        value={homologPage}
-                        onChange={(e) =>
-                          setHomologPage(Math.max(1, Number(e.target.value) || 1))
-                        }
-                        className="h-8 text-xs"
-                      />
-                    </div>
-                    <div className="w-28 space-y-1">
-                      <Label className="text-[11px]">`pageSize` (&lt;=50)</Label>
-                      <Input
-                        type="number"
-                        min={1}
-                        max={50}
-                        value={homologPageSize}
-                        onChange={(e) =>
-                          setHomologPageSize(
-                            Math.min(50, Math.max(1, Number(e.target.value) || 10))
-                          )
-                        }
-                        className="h-8 text-xs"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {homologPage > 1 && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="h-8 text-xs"
-                        disabled={syncing || !hasCreds}
-                        onClick={() =>
-                          void handleHomologationFetchReviews(homologPage - 1)
-                        }
-                      >
-                        Pág. Anterior
-                      </Button>
-                    )}
-                    <Button
-                      type="button"
-                      size="sm"
-                      className="h-8 text-xs"
-                      disabled={syncing || !hasCreds}
-                      onClick={() =>
-                        void handleHomologationFetchReviews(homologPage)
-                      }
-                    >
-                      {syncing ? (
-                        <Loader2 className="mr-1.5 size-3.5 animate-spin" />
-                      ) : (
-                        <RefreshCw className="mr-1.5 size-3.5" />
-                      )}
-                      2. Buscar Página (Sem Auto-Responder)
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-8 text-xs"
-                      disabled={syncing || !hasCreds}
-                      onClick={() =>
-                        void handleHomologationFetchReviews(homologPage + 1)
-                      }
-                    >
-                      Próx. Página
-                    </Button>
-                  </div>
-                </div>
-
-                {lastSyncSummary?.pageInfo && (
-                  <p className="bg-muted/60 rounded-md px-2.5 py-1.5 font-mono text-[11px]">
-                    HTTP 200 OK • page={lastSyncSummary.pageInfo.page} •
-                    pageSize={lastSyncSummary.pageInfo.pageSize} • totalCount=
-                    {lastSyncSummary.pageInfo.totalCount ??
-                      lastSyncSummary.fetchedCount}{' '}
-                    • itens nesta página={lastSyncSummary.fetchedCount}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            {/* Cenário 3 e Cenário 4 */}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-              {/* Cenário 3: GET /reviews/{reviewId} (200 V2 + 404 inexistente) */}
-              <div className="bg-card space-y-2.5 rounded-xl border p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold">
-                    Cenário 3 — Detalhes V2 (`GET /reviews/&#123;reviewId&#125;`)
-                  </span>
-                  <Badge variant="outline" className="text-[10px]">
-                    HTTP 200 &amp; 404
-                  </Badge>
-                </div>
-                <p className="text-muted-foreground text-xs">
-                  Exibe todos os campos estruturados da V2 (<code>score</code>,{' '}
-                  <code>visibility</code>, <code>status</code>,{' '}
-                  <code>questions</code>, <code>replies</code>, <code>order</code>
-                  ) e valida <code>404 Not Found</code> para ID inexistente.
-                </p>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Input
-                    placeholder={
-                      reviews[0]?.external_review_id
-                        ? `ex: ${reviews[0].external_review_id}`
-                        : 'Informe ou clique em uma avaliação abaixo'
-                    }
-                    value={lookupReviewId}
-                    onChange={(e) => setLookupReviewId(e.target.value)}
-                    className="h-8 flex-1 font-mono text-xs"
-                  />
-                  <Button
-                    type="button"
-                    size="sm"
-                    className="h-8 text-xs"
-                    disabled={
-                      lookingUpReview ||
-                      (!lookupReviewId.trim() && !reviews[0]?.external_review_id) ||
-                      !hasCreds
-                    }
-                    onClick={() =>
-                      void handleLookupById(
-                        lookupReviewId.trim() || reviews[0]?.external_review_id
-                      )
-                    }
-                  >
-                    {lookingUpReview ? (
-                      <Loader2 className="mr-1 size-3.5 animate-spin" />
-                    ) : (
-                      <Search className="mr-1 size-3.5" />
-                    )}
-                    3A. Detalhe V2 (`200`)
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="h-8 text-xs"
-                    disabled={lookingUpReview || !hasCreds}
-                    onClick={() =>
-                      void handleLookupById(
-                        '00000000-0000-4000-8000-000000000404'
-                      )
-                    }
-                  >
-                    3B. ID Inexistente (`404`)
-                  </Button>
-                </div>
-
-                {lookupResultText && (
-                  <div className="bg-muted/60 space-y-2 rounded-lg border p-2.5 text-xs">
-                    <p className="font-mono font-semibold">{lookupResultText}</p>
-                    {lookupDetailReview && (
-                      <pre className="bg-background max-h-44 overflow-auto rounded border p-2 font-mono text-[11px]">
-                        {JSON.stringify(
-                          {
-                            id: lookupDetailReview.id,
-                            score: lookupDetailReview.score,
-                            visibility: lookupDetailReview.visibility,
-                            status: lookupDetailReview.status,
-                            createdAt: lookupDetailReview.createdAt,
-                            comment: lookupDetailReview.comment,
-                            order: lookupDetailReview.order,
-                            questions: lookupDetailReview.questions,
-                            replies: lookupDetailReview.replies,
-                          },
-                          null,
-                          2
-                        )}
-                      </pre>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Cenário 4: POST /reviews/{reviewId}/answers (201, 400 e 409) */}
-              <div className="bg-card space-y-2.5 rounded-xl border p-3.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold">
-                    Cenário 4 — Responder Avaliação (`POST .../answers`)
-                  </span>
-                  <Badge variant="outline" className="text-[10px]">
-                    HTTP 201, 400 &amp; 409
-                  </Badge>
-                </div>
-                <p className="text-muted-foreground text-xs">
-                  • Para gravar o <strong>201 Created</strong>, edite o rascunho em
-                  qualquer avaliação aberta abaixo e clique em{' '}
-                  <strong>Publicar Resposta no iFood</strong>.<br />• Use os botões
-                  abaixo para enviar à API do iFood os testes de erro{' '}
-                  <strong>400 (&lt;10 ou &gt;300 chars)</strong> e{' '}
-                  <strong>409 (já respondida)</strong>:
-                </p>
-                <Input
-                  placeholder={
-                    reviews[0]?.external_review_id
-                      ? `reviewId alvo (padrão automático: ${reviews[0].external_review_id})`
-                      : 'Opcional: cole um reviewId alvo específico'
-                  }
-                  value={homologTargetReviewId}
-                  onChange={(e) => setHomologTargetReviewId(e.target.value)}
-                  className="h-8 font-mono text-xs"
-                />
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="h-8 text-xs"
-                    disabled={Boolean(runningHomologTest) || !hasCreds}
-                    onClick={() => void handleHomologationRawAnswer('short_400')}
-                  >
-                    {runningHomologTest?.startsWith('short_400') && (
-                      <Loader2 className="mr-1 size-3.5 animate-spin" />
-                    )}
-                    4A. Texto &lt;10 chars (`400`)
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="h-8 text-xs"
-                    disabled={Boolean(runningHomologTest) || !hasCreds}
-                    onClick={() => void handleHomologationRawAnswer('long_400')}
-                  >
-                    {runningHomologTest?.startsWith('long_400') && (
-                      <Loader2 className="mr-1 size-3.5 animate-spin" />
-                    )}
-                    4B. Texto &gt;300 chars (`400`)
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="h-8 text-xs"
-                    disabled={Boolean(runningHomologTest) || !hasCreds}
-                    onClick={() =>
-                      void handleHomologationRawAnswer('conflict_409')
-                    }
-                  >
-                    {runningHomologTest?.startsWith('conflict_409') && (
-                      <Loader2 className="mr-1 size-3.5 animate-spin" />
-                    )}
-                    4C. Já Respondida (`409`)
-                  </Button>
-                </div>
-
-                {homologAnswerResultText && (
-                  <div className="bg-muted/60 rounded-lg border p-2.5 font-mono text-[11px]">
-                    {homologAnswerResultText}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Console Ao Vivo dos Logs das Requisições do Aplicativo de Teste */}
-            <div className="bg-card space-y-2 rounded-xl border p-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-xs font-bold">
-                  <Info className="text-primary size-3.5" />
-                  Console de Logs das Requisições do Aplicativo de Teste (
-                  {requestLogs.length} registrada{requestLogs.length === 1 ? '' : 's'})
-                </span>
-                <span className="text-muted-foreground text-[11px]">
-                  Tokens e secrets são mascarados automaticamente (`[REDACTED]`)
-                </span>
-              </div>
-
-              {requestLogs.length === 0 ? (
-                <p className="text-muted-foreground py-3 text-center text-xs">
-                  Nenhuma requisição capturada nesta sessão ainda. Clique nos
-                  botões dos Cenários 1 a 4 acima enquanto grava a tela.
-                </p>
-              ) : (
-                <div className="max-h-64 space-y-1.5 overflow-auto pr-1">
-                  {requestLogs.map((log) => {
-                    const isSuccess =
-                      log.responseStatus >= 200 && log.responseStatus < 300;
-                    return (
-                      <details
-                        key={log.id}
-                        className="bg-muted/40 rounded-lg border px-3 py-2 text-xs"
-                      >
-                        <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 font-mono">
-                          <span className="inline-flex flex-wrap items-center gap-2">
-                            <Badge
-                              variant={isSuccess ? 'secondary' : 'outline'}
-                              className={`text-[10px] ${
-                                isSuccess
-                                  ? 'text-emerald-500'
-                                  : 'text-amber-500'
-                              }`}
-                            >
-                              HTTP {log.responseStatus}
-                            </Badge>
-                            <strong>{log.method}</strong>
-                            <span className="break-all">{log.endpoint}</span>
-                            {log.homologationHeader && (
-                              <Badge variant="outline" className="text-[10px]">
-                                x-request-homologation: true
-                              </Badge>
-                            )}
-                          </span>
-                          <span className="text-muted-foreground text-[11px]">
-                            {new Date(log.timestamp).toLocaleTimeString('pt-BR')} •{' '}
-                            {log.durationMs}ms
-                          </span>
-                        </summary>
-                        <pre className="bg-background mt-2 max-h-48 overflow-auto rounded border p-2 font-mono text-[11px]">
-                          {JSON.stringify(
-                            {
-                              url: log.url,
-                              requestHeaders: log.requestHeaders,
-                              requestBody: log.requestBody,
-                              responseStatus: log.responseStatus,
-                              responseBody: log.responseBody,
-                            },
-                            null,
-                            2
-                          )}
-                        </pre>
-                      </details>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-      )}
 
       {/* Seletor de Modo do Piloto Automático (Combina as 2 opções sem esforço manual!) */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
@@ -1609,8 +993,8 @@ export function IfoodReviewsHub() {
         </Card>
       </div>
 
-      {/* Filtros da Lista + Consulta Direta por reviewId (Critério Homologação v2.0 GET /reviews/{id}) */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      {/* Barra Limpa de Filtros, Período, Paginação e Busca por ID */}
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
@@ -1642,35 +1026,93 @@ export function IfoodReviewsHub() {
           ))}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <Input
-            placeholder="Testar reviewId (Homologação v2.0)"
-            value={lookupReviewId}
-            onChange={(e) => setLookupReviewId(e.target.value)}
-            className="h-8 w-56 text-xs"
+            type="date"
+            aria-label="Data inicial"
+            value={dateFromFilter}
+            onChange={(e) => setDateFromFilter(e.target.value)}
+            className="h-8 w-36 text-xs"
+          />
+          <Input
+            type="date"
+            aria-label="Data final"
+            value={dateToFilter}
+            onChange={(e) => setDateToFilter(e.target.value)}
+            className="h-8 w-36 text-xs"
           />
           <Button
             type="button"
             variant="outline"
             size="sm"
             className="h-8 text-xs"
-            disabled={lookingUpReview || !lookupReviewId.trim() || !hasCreds}
-            onClick={() => void handleLookupById()}
+            disabled={syncing || !hasCreds}
+            onClick={() =>
+              void handleSyncReviews({ page: 1, useDateFilters: true })
+            }
           >
-            {lookingUpReview ? (
-              <Loader2 className="size-3.5 animate-spin" />
-            ) : (
-              <Search className="size-3.5" />
-            )}
+            Filtrar
           </Button>
+          <div className="flex items-center gap-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-8 px-2 text-xs"
+              disabled={syncing || currentPage <= 1 || !hasCreds}
+              onClick={() =>
+                void handleSyncReviews({
+                  page: currentPage - 1,
+                  useDateFilters: true,
+                })
+              }
+            >
+              ‹
+            </Button>
+            <span className="text-muted-foreground px-1 text-xs">
+              Pág. {currentPage}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-8 px-2 text-xs"
+              disabled={syncing || !hasCreds}
+              onClick={() =>
+                void handleSyncReviews({
+                  page: currentPage + 1,
+                  useDateFilters: true,
+                })
+              }
+            >
+              ›
+            </Button>
+          </div>
+
+          <div className="flex items-center gap-1">
+            <Input
+              placeholder="Buscar avaliação por ID"
+              value={lookupReviewId}
+              onChange={(e) => setLookupReviewId(e.target.value)}
+              className="h-8 w-44 text-xs"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-8 text-xs"
+              disabled={lookingUpReview || !lookupReviewId.trim() || !hasCreds}
+              onClick={() => void handleLookupById()}
+            >
+              {lookingUpReview ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <Search className="size-3.5" />
+              )}
+            </Button>
+          </div>
         </div>
       </div>
-
-      {lookupResultText && (
-        <div className="bg-muted/60 text-foreground rounded-lg border px-3 py-2 font-mono text-xs">
-          {lookupResultText}
-        </div>
-      )}
 
       {/* Lista de Avaliações */}
       {loading ? (
@@ -1719,29 +1161,18 @@ export function IfoodReviewsHub() {
                           Pedido #{rev.short_order_number}
                         </Badge>
                       )}
-                      <Badge
-                        variant="outline"
-                        className="font-mono text-[10px]"
-                        title={`reviewId: ${rev.external_review_id}`}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="text-muted-foreground h-6 px-2 text-[11px]"
+                        disabled={lookingUpReview}
+                        onClick={() =>
+                          void handleLookupById(rev.external_review_id)
+                        }
                       >
-                        ID: {rev.external_review_id.slice(0, 12)}
-                        {rev.external_review_id.length > 12 ? '…' : ''}
-                      </Badge>
-                      {settings?.homologation_mode && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="h-6 px-2 text-[11px]"
-                          disabled={lookingUpReview}
-                          onClick={() =>
-                            void handleLookupById(rev.external_review_id)
-                          }
-                        >
-                          <Search className="mr-1 size-3" />
-                          Detalhe V2
-                        </Button>
-                      )}
+                        Ver detalhes
+                      </Button>
                       <Badge
                         variant="outline"
                         className="inline-flex items-center gap-1 text-[10px]"
@@ -1859,18 +1290,23 @@ export function IfoodReviewsHub() {
                         {settings?.homologation_mode && (
                           <Button
                             type="button"
-                            variant="outline"
+                            variant="ghost"
                             size="sm"
-                            className="h-7 text-[11px]"
-                            disabled={Boolean(runningHomologTest)}
+                            className="h-6 px-2 text-[11px]"
+                            disabled={
+                              retryingConflictId === rev.external_review_id
+                            }
                             onClick={() =>
-                              void handleHomologationRawAnswer(
-                                'conflict_409',
-                                rev.external_review_id
+                              void handleResendAlreadyReplied(
+                                rev.external_review_id,
+                                rev.published_reply_text ?? ''
                               )
                             }
                           >
-                            Testar Conflito (`HTTP 409`)
+                            {retryingConflictId === rev.external_review_id ? (
+                              <Loader2 className="mr-1 size-3 animate-spin" />
+                            ) : null}
+                            Reenviar resposta
                           </Button>
                         )}
                       </div>
@@ -1936,7 +1372,7 @@ export function IfoodReviewsHub() {
                           className="h-8 text-xs"
                           disabled={
                             publishingId === rev.external_review_id ||
-                            charInvalid
+                            (!settings?.homologation_mode && charInvalid)
                           }
                           onClick={() =>
                             void handlePublishReply(rev.external_review_id)
@@ -2160,6 +1596,106 @@ export function IfoodReviewsHub() {
                 Confirmar Vínculo
               </Button>
             )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal Limpo de Detalhes da Avaliação (GET /reviews/{reviewId}) */}
+      <Dialog open={detailModalOpen} onOpenChange={setDetailModalOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              Detalhes da Avaliação
+              {lookupDetailReview && renderStars(lookupDetailReview.score)}
+            </DialogTitle>
+            <DialogDescription className="font-mono text-xs">
+              ID: {lookupDetailReview?.id ?? '—'}
+            </DialogDescription>
+          </DialogHeader>
+
+          {lookupDetailReview && (
+            <div className="space-y-3 py-1 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="secondary">
+                  Nota: {Number(lookupDetailReview.score).toFixed(1)}★
+                </Badge>
+                <Badge variant="outline">
+                  {lookupDetailReview.visibility === 'PRIVATE'
+                    ? 'Visibilidade: Privada'
+                    : 'Visibilidade: Pública'}
+                </Badge>
+                <Badge variant="outline">
+                  Status: {lookupDetailReview.status}
+                </Badge>
+                {lookupDetailReview.order?.shortId && (
+                  <Badge variant="outline">
+                    Pedido #{lookupDetailReview.order.shortId}
+                  </Badge>
+                )}
+              </div>
+
+              <p className="text-muted-foreground">
+                Criada em:{' '}
+                {new Date(lookupDetailReview.createdAt).toLocaleString('pt-BR')}
+              </p>
+
+              {lookupDetailReview.comment ? (
+                <div className="bg-muted/50 rounded-lg p-3 text-sm">
+                  “{lookupDetailReview.comment}”
+                </div>
+              ) : (
+                <p className="text-muted-foreground italic">
+                  Sem comentário em texto.
+                </p>
+              )}
+
+              {lookupDetailReview.questions.length > 0 && (
+                <div className="space-y-1">
+                  <p className="font-semibold">Perguntas avaliadas:</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {lookupDetailReview.questions.flatMap((q, qi) =>
+                      q.answers.map((a, ai) => (
+                        <Badge key={`${qi}-${ai}`} variant="outline">
+                          {q.title ? `${q.title}: ` : ''}
+                          {a.title}
+                        </Badge>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {lookupDetailReview.replies.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="font-semibold">Respostas registradas:</p>
+                  {lookupDetailReview.replies.map((rep, idx) => (
+                    <div
+                      key={idx}
+                      className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5"
+                    >
+                      <p className="mb-0.5 text-[11px] font-semibold text-emerald-400">
+                        {rep.from === 'MERCHANT' ? 'Loja' : rep.from}
+                        {rep.createdAt
+                          ? ` • ${new Date(rep.createdAt).toLocaleString('pt-BR')}`
+                          : ''}
+                      </p>
+                      <p>{rep.text}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setDetailModalOpen(false)}
+            >
+              Fechar
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
