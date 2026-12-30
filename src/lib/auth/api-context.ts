@@ -34,7 +34,12 @@ import { findActiveKeyByHash, touchLastUsed } from '@/lib/api-keys/store';
 import { hashApiKey, looksLikeApiKey } from '@/lib/api-keys/keys';
 import { hasScope, type ApiScope } from '@/lib/api-keys/scopes';
 import { forbidden, rateLimited, unauthorized } from '@/lib/api/v1/respond';
-import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit';
+import {
+  checkRateLimit,
+  peekRateLimit,
+  RATE_LIMITS,
+} from '@/lib/rate-limit';
+import { extractTrustedClientIp } from '@/lib/security/request-shield';
 
 export interface ApiKeyContext {
   /** Discriminant — lets shared logic tell key auth from cookie auth. */
@@ -81,8 +86,19 @@ export async function requireApiKey(
   request: Request,
   scope?: ApiScope
 ): Promise<ApiKeyContext> {
+  const clientIp = extractTrustedClientIp(request);
+  const failBucketKey = `apikey-fail:${clientIp}`;
+  const priorFailBudget = peekRateLimit(
+    failBucketKey,
+    RATE_LIMITS.apiKeyAuthFail
+  );
+  if (!priorFailBudget.success) {
+    throw rateLimited(priorFailBudget);
+  }
+
   const presented = extractKey(request);
   if (!presented || !looksLikeApiKey(presented)) {
+    checkRateLimit(failBucketKey, RATE_LIMITS.apiKeyAuthFail);
     throw unauthorized();
   }
 
@@ -90,7 +106,8 @@ export async function requireApiKey(
   if (!row) {
     // Covers unknown, revoked, and expired keys alike — we don't
     // distinguish them on the wire so a probe can't learn whether a
-    // key ever existed.
+    // key ever existed. Count against the IP's failed-auth budget.
+    checkRateLimit(failBucketKey, RATE_LIMITS.apiKeyAuthFail);
     throw unauthorized();
   }
 

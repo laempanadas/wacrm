@@ -1,7 +1,28 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
+import { evaluateRequestShield } from '@/lib/security/request-shield';
+
+function isNonSessionApiPath(pathname: string): boolean {
+  return (
+    pathname === '/api/whatsapp/webhook' ||
+    pathname.startsWith('/api/whatsapp/webhook/') ||
+    pathname === '/api/payments/mercado-pago/webhook' ||
+    pathname.startsWith('/api/payments/mercado-pago/webhook/') ||
+    pathname.startsWith('/api/public/') ||
+    pathname.startsWith('/api/v1/') ||
+    pathname.startsWith('/api/cron/') ||
+    pathname === '/api/automations/cron' ||
+    pathname === '/api/flows/cron' ||
+    pathname.startsWith('/api/invitations/')
+  );
+}
 
 export async function proxy(request: NextRequest) {
+  const shieldBlock = evaluateRequestShield(request);
+  if (shieldBlock) {
+    return shieldBlock;
+  }
+
   let supabaseResponse = NextResponse.next({ request });
 
   const supabase = createServerClient(
@@ -83,6 +104,8 @@ export async function proxy(request: NextRequest) {
     '/flows',
     '/agents',
     '/cardapio',
+    '/financeiro',
+    '/avaliacoes',
     '/notifications',
     '/settings',
   ];
@@ -97,13 +120,14 @@ export async function proxy(request: NextRequest) {
     return withRefreshedCookies(NextResponse.redirect(url));
   }
 
-  // API routes that need a session (not the Meta webhook).
-  // /api/v1 is intentionally NOT checked here: it authenticates with
-  // API keys (requireApiKey) inside each route, not with cookies.
+  // Default-deny session guard on all internal `/api/*` routes.
+  // Explicitly exempts external HMAC webhooks (Meta WhatsApp, Mercado Pago),
+  // public menu/catalog feeds (`/api/public/*`), API-key endpoints (`/api/v1/*`),
+  // secret-authenticated cron endpoints, and invitation peek/redeem routes.
   if (
     !user &&
-    pathname.startsWith('/api/whatsapp/') &&
-    !pathname.includes('/webhook')
+    pathname.startsWith('/api/') &&
+    !isNonSessionApiPath(pathname)
   ) {
     return withRefreshedCookies(
       NextResponse.json({ error: 'Unauthorized' }, { status: 401 })

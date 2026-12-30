@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+import { __resetRateLimitForTests } from '@/lib/rate-limit';
+import { __resetRequestShieldForTests } from '@/lib/security/request-shield';
 
 // --- Scenario knobs the mock reads -----------------------------------------
 // `mockUser`         — what getUser() resolves to (a refreshed session ⇒ user,
@@ -39,6 +41,8 @@ vi.mock('@supabase/ssr', () => ({
 const { proxy } = await import('./proxy');
 
 beforeEach(() => {
+  __resetRateLimitForTests();
+  __resetRequestShieldForTests();
   process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://test.supabase.co';
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-key';
   mockUser = null;
@@ -103,5 +107,41 @@ describe('proxy — refreshed auth cookies survive redirects', () => {
     // No redirect — the normal NextResponse.next() already carries cookies.
     expect(res.headers.get('location')).toBeNull();
     expect(res.cookies.get(ROTATED.name)?.value).toBe(ROTATED.value);
+  });
+
+  it('protects /financeiro, /avaliacoes and cookie-authenticated /api/* routes from unauthenticated access, and drops scanner probes before touching Supabase', async () => {
+    mockUser = null;
+
+    const finPage = await proxy(new NextRequest('https://app.test/financeiro'));
+    expect(finPage.status).toBe(307);
+    expect(finPage.headers.get('location')).toContain('/login');
+
+    const revPage = await proxy(new NextRequest('https://app.test/avaliacoes'));
+    expect(revPage.status).toBe(307);
+    expect(revPage.headers.get('location')).toContain('/login');
+
+    const unauthFinanceApi = await proxy(
+      new NextRequest('https://app.test/api/finance/dre')
+    );
+    expect(unauthFinanceApi.status).toBe(401);
+
+    // Public & API-key & webhook routes remain accessible through proxy without cookie session
+    const publicCardapio = await proxy(
+      new NextRequest('https://app.test/api/public/cardapio')
+    );
+    expect(publicCardapio.status).toBe(200);
+
+    const apiV1 = await proxy(
+      new NextRequest('https://app.test/api/v1/menu')
+    );
+    expect(apiV1.status).toBe(200);
+
+    // Scanner probe is dropped immediately at edge with 403
+    const envProbe = await proxy(
+      new NextRequest('https://app.test/.env', {
+        headers: { 'x-vercel-forwarded-for': '203.0.113.250' },
+      })
+    );
+    expect(envProbe.status).toBe(403);
   });
 });

@@ -49,12 +49,55 @@ const buckets = new Map<string, Entry>();
 // quadratic; running it 1-in-N lets the Map self-drain without a
 // background timer.
 const LIGHT_SWEEP_EVERY = 1000;
+const MAX_BUCKETS = 25_000;
 let callsSinceSweep = 0;
 
 function sweepExpired(now: number) {
   for (const [k, v] of buckets) {
     if (v.resetAt <= now) buckets.delete(k);
   }
+}
+
+function enforceBucketCapacity(now: number) {
+  if (buckets.size < MAX_BUCKETS) return;
+  sweepExpired(now);
+  if (buckets.size >= MAX_BUCKETS) {
+    const oldestKey = buckets.keys().next().value;
+    if (oldestKey !== undefined) buckets.delete(oldestKey);
+  }
+}
+
+/**
+ * Inspects a rate-limit bucket without consuming a token.
+ * Useful for checking per-IP failed-authentication lockouts before
+ * hitting the database while only incrementing on actual failures.
+ */
+export function peekRateLimit(
+  key: string,
+  { limit, windowMs }: RateLimitOptions
+): RateLimitResult {
+  const now = Date.now();
+  const entry = buckets.get(key);
+
+  if (!entry || entry.resetAt <= now) {
+    return {
+      success: true,
+      remaining: limit,
+      reset: now + windowMs,
+      limit,
+    };
+  }
+
+  if (entry.count >= limit) {
+    return { success: false, remaining: 0, reset: entry.resetAt, limit };
+  }
+
+  return {
+    success: true,
+    remaining: limit - entry.count,
+    reset: entry.resetAt,
+    limit,
+  };
 }
 
 export function checkRateLimit(
@@ -72,6 +115,7 @@ export function checkRateLimit(
   const entry = buckets.get(key);
 
   if (!entry || entry.resetAt <= now) {
+    if (!entry) enforceBucketCapacity(now);
     buckets.set(key, { count: 1, resetAt: now + windowMs });
     return {
       success: true,
@@ -167,6 +211,11 @@ export const RATE_LIMITS = {
    *  key past the provider's own rate limit. 60/min ≈ three busy agents
    *  drafting flat-out. */
   aiDraftAccount: { limit: 60, windowMs: 60_000 },
+  /** Failed API-key authentication attempts (`/api/v1/*`), per client IP.
+   *  Blocks brute-force API key guessing before querying Supabase. */
+  apiKeyAuthFail: { limit: 15, windowMs: 60_000 },
+  /** Public read-only menu & Meta CSV feed (`/api/public/*`), per client IP. */
+  publicCatalog: { limit: 90, windowMs: 60_000 },
 } as const;
 
 /** Test-only helper. Clears the in-memory state so unit tests don't

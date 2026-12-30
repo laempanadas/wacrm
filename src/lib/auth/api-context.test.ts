@@ -134,4 +134,25 @@ describe('requireApiKey', () => {
       429
     );
   });
+
+  it('locks out brute-force invalid API key guessing per IP with 429 before touching the database', async () => {
+    findActiveKeyByHash.mockResolvedValue(null);
+    const badKey = generateApiKey().plaintext;
+    const makeIpReq = () =>
+      new Request('https://crm.example.com/api/v1/me', {
+        headers: {
+          authorization: `Bearer ${badKey}`,
+          'x-vercel-forwarded-for': '203.0.113.177',
+        },
+      });
+
+    for (let i = 0; i < RATE_LIMITS.apiKeyAuthFail.limit; i++) {
+      await expectApiError(requireApiKey(makeIpReq()), 'unauthorized', 401);
+    }
+
+    findActiveKeyByHash.mockClear();
+    await expectApiError(requireApiKey(makeIpReq()), 'rate_limited', 429);
+    // Database store MUST NOT be queried once the IP is rate-limited for brute-force failures!
+    expect(findActiveKeyByHash).not.toHaveBeenCalled();
+  });
 });
