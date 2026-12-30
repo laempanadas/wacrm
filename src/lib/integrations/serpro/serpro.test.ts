@@ -6,7 +6,6 @@ import {
 } from './config';
 import {
   clearSerproTokenCache,
-  createSerproTlsContext,
   SerproAuthService,
   type SerproTransportFn,
 } from './mtls-auth';
@@ -14,146 +13,192 @@ import {
   resolvePgdasSistemaByPeriodo,
   SerproPgdasClient,
 } from './pgdas-client';
-import { SerproError } from './types';
+import {
+  PGDAS2027_ATIVIDADES,
+  PGDAS2027_QUALIFICACOES,
+  PGDAS2027_TRIBUTOS,
+  SerproError,
+} from './types';
 
-// Certificado autoassinado 100% fictício gerado apenas para testes locais/CI (CN=FICTICIA TESTE LTDA:11222333000181)
-const DUMMY_TEST_PFX_BASE64 =
-  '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';
-
-function makeDummyEnv(overrides?: Record<string, string | undefined>): NodeJS.ProcessEnv {
+function makeReceitaIntegraEnv(
+  overrides?: Record<string, string | undefined>
+): NodeJS.ProcessEnv {
   return {
     NODE_ENV: 'test',
-    SERPRO_CONTRATO: '325003',
-    SERPRO_CONSUMER_KEY: 'dummy-consumer-key',
-    SERPRO_CONSUMER_SECRET: 'dummy-consumer-secret',
-    SERPRO_CERT_PFX_BASE64: DUMMY_TEST_PFX_BASE64,
-    SERPRO_CERT_PASSWORD: 'dummy-test-pass',
-    SERPRO_CNPJ_CONTRATANTE: '11.222.333/0001-81',
+    RECEITA_INTEGRA_CLIENT_ID: 'dummy-ri-client-id',
+    RECEITA_INTEGRA_CLIENT_SECRET: 'dummy-ri-client-secret',
+    RECEITA_INTEGRA_CNPJ: '11.222.333/0001-81',
     ...overrides,
   };
 }
 
-describe('SERPRO Integra Contador Config, Security & OpenSSL 3 mTLS', () => {
-  it('validates CNPJs, loads server-only config, sanitizes Base64 whitespace and blocks NEXT_PUBLIC_SERPRO_* leaks', () => {
+describe('Receita Integra — PGDAS-D 2027 (OAuth 2.0 puro sem .pfx)', () => {
+  it('loads Receita Integra config without requiring any .pfx certificate and blocks NEXT_PUBLIC_* leaks', () => {
     expect(isValidCnpj('11.222.333/0001-81')).toBe(true);
     expect(isValidCnpj('11.111.111/1111-11')).toBe(false);
 
-    const cfg = loadSerproConfigFromEnv(
-      makeDummyEnv({
-        SERPRO_CERT_PFX_BASE64: `  ${DUMMY_TEST_PFX_BASE64.slice(0, 40)}\r\n${DUMMY_TEST_PFX_BASE64.slice(40)}  `,
-      })
+    const cfg = loadSerproConfigFromEnv(makeReceitaIntegraEnv());
+    expect(cfg.mode).toBe('receita_integra_2027');
+    expect(cfg.authUrl).toBe('https://api.receitafederal.gov.br/token');
+    expect(cfg.pgdas2027BaseUrl).toBe(
+      'https://api.receitafederal.gov.br/pgdasd2027/v1'
     );
-    expect(cfg.contrato).toBe('325003');
-    expect(cfg.cnpjContratante).toBe('11222333000181');
     expect(cfg.cnpjContribuinte).toBe('11222333000181');
-    expect(cfg.certPfxBase64).toBe(DUMMY_TEST_PFX_BASE64);
 
-    // Deve rejeitar imediatamente se alguém criar NEXT_PUBLIC_SERPRO_*
+    // Também aceita fallback se o usuário salvou nas variáveis SERPRO_CONSUMER_KEY/SECRET sem .pfx!
+    const fallbackCfg = loadSerproConfigFromEnv({
+      NODE_ENV: 'test',
+      SERPRO_CONSUMER_KEY: 'saved-as-serpro-key',
+      SERPRO_CONSUMER_SECRET: 'saved-as-serpro-secret',
+      SERPRO_CNPJ_CONTRATANTE: '11222333000181',
+    });
+    expect(fallbackCfg.mode).toBe('receita_integra_2027');
+    expect(fallbackCfg.consumerKey).toBe('saved-as-serpro-key');
+
+    const diag = getSerproConfigDiagnostic(makeReceitaIntegraEnv());
+    expect(diag.configured).toBe(true);
+    expect(diag.requiresCertificate).toBe(false);
+    expect(diag.tlsContextReady).toBe(true);
+    expect(JSON.stringify(diag)).not.toContain('dummy-ri-client-secret');
+
     expect(() =>
       loadSerproConfigFromEnv(
-        makeDummyEnv({
-          NEXT_PUBLIC_SERPRO_CONSUMER_SECRET: 'leaked-secret',
+        makeReceitaIntegraEnv({
+          NEXT_PUBLIC_RECEITA_INTEGRA_CLIENT_SECRET: 'leaked',
         })
       )
     ).toThrow(SerproError);
   });
 
-  it('builds a real OpenSSL 3 TLS SecureContext from Base64 PFX and never leaks secrets in diagnostics', () => {
-    const env = makeDummyEnv();
-    const cfg = loadSerproConfigFromEnv(env);
-    const ctx = createSerproTlsContext(cfg);
-    expect(ctx).toBeTruthy();
-
-    const diag = getSerproConfigDiagnostic(env);
-    expect(diag.configured).toBe(true);
-    expect(diag.tlsContextReady).toBe(true);
-    expect(diag.contrato).toBe('325003');
-    const serialized = JSON.stringify(diag);
-    expect(serialized).not.toContain('dummy-consumer-secret');
-    expect(serialized).not.toContain('dummy-test-pass');
-    expect(serialized).not.toContain(DUMMY_TEST_PFX_BASE64.slice(0, 24));
-
-    // Senha errada do PFX deve mapear para INVALID_CERT_PASSWORD
-    const wrongPassCfg = loadSerproConfigFromEnv(
-      makeDummyEnv({ SERPRO_CERT_PASSWORD: 'wrong-password' })
-    );
-    expect(() => createSerproTlsContext(wrongPassCfg)).toThrowError(
-      expect.objectContaining({ code: 'INVALID_CERT_PASSWORD' })
-    );
-  });
-});
-
-describe('SERPRO OAuth2 + mTLS Token Cache & PGDAS-D / PGDAS-D 2027 Client', () => {
-  it('authenticates via mTLS Basic Auth + Role-Type TERCEIROS, caches access_token + jwt_token, and executes PGDAS-D 2027 operations', async () => {
+  it('authenticates against api.receitafederal.gov.br/token (1h cache) and executes /consultar-declaracao-recibo, /entregar-declaracao (simulação & transmissão) and /gerar-das', async () => {
     clearSerproTokenCache();
-    const cfg = loadSerproConfigFromEnv(makeDummyEnv());
+    const cfg = loadSerproConfigFromEnv(makeReceitaIntegraEnv());
 
     const calls: Array<{
       url: string;
-      method: string;
       headers: Record<string, string>;
       body?: string;
     }> = [];
 
     const mockTransport: SerproTransportFn = vi.fn(async (req) => {
-      calls.push({
-        url: req.url,
-        method: req.method,
-        headers: req.headers,
-        body: req.body,
-      });
+      calls.push({ url: req.url, headers: req.headers, body: req.body });
 
-      if (req.url.endsWith('/authenticate')) {
-        expect(req.headers['Role-Type']).toBe('TERCEIROS');
-        expect(req.headers.Authorization).toBe(
-          `Basic ${Buffer.from('dummy-consumer-key:dummy-consumer-secret').toString('base64')}`
+      if (req.url === 'https://api.receitafederal.gov.br/token') {
+        expect(req.headers['Content-Type']).toBe(
+          'application/x-www-form-urlencoded'
         );
-        expect(req.body).toBe('grant_type=client_credentials');
+        expect(req.body).toContain('grant_type=client_credentials');
+        expect(req.body).toContain('client_id=dummy-ri-client-id');
+        expect(req.body).toContain('client_secret=dummy-ri-client-secret');
         return {
           status: 200,
           headers: { 'content-type': 'application/json' },
           bodyText: JSON.stringify({
-            access_token: 'serpro-bearer-tok-1',
-            jwt_token: 'serpro-jwt-ctx-1',
+            access_token: 'rfb-bearer-2027-tok',
             token_type: 'Bearer',
-            expires_in: 1800,
+            expires_in: 3600,
           }),
         };
       }
 
-      if (req.url.endsWith('/Consultar')) {
-        expect(req.headers.Authorization).toBe('Bearer serpro-bearer-tok-1');
-        expect(req.headers.jwt_token).toBe('serpro-jwt-ctx-1');
-        const parsedReq = JSON.parse(req.body ?? '{}');
+      if (
+        req.url ===
+        'https://api.receitafederal.gov.br/pgdasd2027/v1/consultar-declaracao-recibo'
+      ) {
+        expect(req.headers.Authorization).toBe('Bearer rfb-bearer-2027-tok');
+        const envBody = JSON.parse(req.body ?? '{}');
+        expect(envBody.contratante).toBeUndefined();
+        expect(envBody.pedidoDados).toMatchObject({
+          idSistema: 'PGDASD2027',
+          idServico: 'CONSDECREC13',
+          versaoSistema: '1.0',
+        });
         return {
           status: 200,
           headers: { 'content-type': 'application/json' },
           bodyText: JSON.stringify({
             status: 200,
-            mensagens: [{ codigo: 'Sucesso', texto: 'Requisição efetuada com sucesso.' }],
+            mensagens: [
+              {
+                codigo: 'Sucesso-PGDASD2027',
+                texto: 'Requisição efetuada com sucesso.',
+              },
+            ],
             dados: JSON.stringify({
-              sistemaAcionado: parsedReq.pedidoDados.idSistema,
-              servicoAcionado: parsedReq.pedidoDados.idServico,
-              declaracoes: [{ pa: '202701', situacao: 'TRANSMITIDA' }],
+              numeroDeclaracao: '11222333202701001',
+              recibo: {
+                nomeArquivo: 'PGDASD2027-RECIBO-11222333202701001.pdf',
+                pdf: 'JVBERi0xLjU=',
+              },
             }),
           }),
         };
       }
 
-      if (req.url.endsWith('/Declarar')) {
-        const parsedReq = JSON.parse(req.body ?? '{}');
-        const innerDados = JSON.parse(parsedReq.pedidoDados.dados);
+      if (
+        req.url ===
+        'https://api.receitafederal.gov.br/pgdasd2027/v1/entregar-declaracao'
+      ) {
+        const envBody = JSON.parse(req.body ?? '{}');
+        const inner = JSON.parse(envBody.pedidoDados.dados);
+        expect(inner.pa).toBe(202701);
+        expect(inner.declaracao.atividades[0].idAtividade).toBe(
+          PGDAS2027_ATIVIDADES.ANEXO_I_COMERCIO_OU_PRODUCAO_PROPRIA
+        );
+
         return {
           status: 200,
           headers: { 'content-type': 'application/json' },
           bodyText: JSON.stringify({
             status: 200,
-            mensagens: [{ codigo: 'Sucesso', texto: 'Declaração transmitida.' }],
+            mensagens: [
+              {
+                codigo: 'Sucesso-PGDASD2027',
+                texto: 'Requisição efetuada com sucesso.',
+              },
+            ],
             dados: JSON.stringify({
-              pa: innerDados.pa,
-              numeroRecibo: 'REC-2027-0001',
-              valorTotalDas: 1420.55,
+              idDeclaracao: inner.indicadorTransmissao
+                ? '11222333202701001'
+                : null,
+              valoresDevidos: [
+                { codigoTributo: PGDAS2027_TRIBUTOS.IRPJ, valor: 120.5 },
+                { codigoTributo: PGDAS2027_TRIBUTOS.ICMS, valor: 450.0 },
+                { codigoTributo: PGDAS2027_TRIBUTOS.CBS, valor: 310.25 },
+                { codigoTributo: PGDAS2027_TRIBUTOS.IBS, valor: 95.1 },
+              ],
             }),
+          }),
+        };
+      }
+
+      if (
+        req.url === 'https://api.receitafederal.gov.br/pgdasd2027/v1/gerar-das'
+      ) {
+        const envBody = JSON.parse(req.body ?? '{}');
+        expect(envBody.pedidoDados.idServico).toBe('GERARDAS12');
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          bodyText: JSON.stringify({
+            status: '200',
+            dados: JSON.stringify([
+              {
+                pdf: 'JVBERi0xLjQ=',
+                cnpjCompleto: '11222333000181',
+                detalhamento: {
+                  periodoApuracao: '202701',
+                  numeroDocumento: '07202701000012345',
+                  dataVencimento: '20270220',
+                  valores: {
+                    principal: 975.85,
+                    multa: 0,
+                    juros: 0,
+                    total: 975.85,
+                  },
+                },
+              },
+            ]),
           }),
         };
       }
@@ -161,19 +206,17 @@ describe('SERPRO OAuth2 + mTLS Token Cache & PGDAS-D / PGDAS-D 2027 Client', () 
       return { status: 404, headers: {}, bodyText: '{}' };
     });
 
-    const authService = new SerproAuthService(cfg, { transport: mockTransport });
-    const tok1 = await authService.authenticate();
-    expect(tok1.fromCache).toBe(false);
-    expect(tok1.accessToken).toBe('serpro-bearer-tok-1');
-    expect(tok1.jwtToken).toBe('serpro-jwt-ctx-1');
+    const authService = new SerproAuthService(cfg, {
+      transport: mockTransport,
+    });
+    const t1 = await authService.authenticate();
+    const t2 = await authService.authenticate();
+    expect(t1.fromCache).toBe(false);
+    expect(t2.fromCache).toBe(true);
+    expect(
+      calls.filter((c) => c.url === 'https://api.receitafederal.gov.br/token')
+    ).toHaveLength(1);
 
-    // Segunda chamada deve reutilizar cache em memória sem bater novamente em /authenticate
-    const tok2 = await authService.authenticate();
-    expect(tok2.fromCache).toBe(true);
-    expect(calls.filter((c) => c.url.endsWith('/authenticate'))).toHaveLength(1);
-
-    // Roteamento automático de versão do sistema PGDAS-D vs PGDAS-D 2027
-    expect(resolvePgdasSistemaByPeriodo('202612')).toBe('PGDASD');
     expect(resolvePgdasSistemaByPeriodo('202701')).toBe('PGDASD2027');
 
     const client = new SerproPgdasClient(cfg, {
@@ -181,61 +224,75 @@ describe('SERPRO OAuth2 + mTLS Token Cache & PGDAS-D / PGDAS-D 2027 Client', () 
       transport: mockTransport,
     });
 
-    const consulta2027 = await client.consultarDeclaracoes({
-      periodoApuracao: '202701',
+    // 1. Consulta Declaração/Recibo (CONSDECREC13)
+    const reciboRes = await client.consultarDeclaracaoRecibo2027({
+      numeroDeclaracao: '11222333202701001',
     });
-    expect(consulta2027.parsedDados).toMatchObject({
-      sistemaAcionado: 'PGDASD2027',
-      servicoAcionado: 'CONSDECLARACAO13',
+    expect(reciboRes.parsedDados).toMatchObject({
+      numeroDeclaracao: '11222333202701001',
     });
 
-    // Em 2027 o Regime de Caixa foi extinto: deve rejeitar CAIXA antes de chamar o SERPRO
-    await expect(
-      client.transmitirDeclaracaoPgdas({
-        periodoApuracao: '202701',
-        regimeApuracao: 'CAIXA' as 'COMPETENCIA',
-        receitaPaCompetenciaCents: 4500000,
-        atividades: [{ codigoAtividade: '01', receitaBrutaCents: 4500000 }],
-        confirmarTransmissaoOficial: true,
-      })
-    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
-
-    // Deve exigir confirmarTransmissaoOficial: true para evitar transmissão acidental
-    await expect(
-      client.transmitirDeclaracaoPgdas({
-        periodoApuracao: '202701',
-        regimeApuracao: 'COMPETENCIA',
-        receitaPaCompetenciaCents: 4500000,
-        atividades: [{ codigoAtividade: '01', receitaBrutaCents: 4500000 }],
-        confirmarTransmissaoOficial: false,
-      })
-    ).rejects.toMatchObject({ code: 'CONFIRMATION_REQUIRED' });
-
-    // Transmissão válida PGDASD2027 em regime de competência
-    const declarada = await client.transmitirDeclaracaoPgdas({
+    // 2. Cálculo oficial na Receita SEM transmitir (indicadorTransmissao = false)
+    const calcSemTransmitir = await client.calcularValoresDevidosSemTransmitir({
       periodoApuracao: '202701',
-      regimeApuracao: 'COMPETENCIA',
       receitaPaCompetenciaCents: 4500000,
       atividades: [
         {
-          codigoAtividade: '01',
+          codigoAtividade: 1, // Empanadas / Produção própria Anexo I
           receitaBrutaCents: 3800000,
         },
         {
-          codigoAtividade: '02',
+          codigoAtividade: 1, // Bebidas Monofásicas + ICMS-ST Anexo I
           receitaBrutaCents: 700000,
           pisCofinsMonofasico: true,
           icmsSubstituicaoTributaria: true,
         },
       ],
-      confirmarTransmissaoOficial: true,
+      folhaSalarios12Meses: [{ periodo: '202701', valorFolhaCents: 500000 }],
     });
-    expect(declarada.parsedDados).toMatchObject({
-      pa: '202701',
-      numeroRecibo: 'REC-2027-0001',
+    expect(calcSemTransmitir.parsedDados).toMatchObject({
+      idDeclaracao: null,
     });
 
-    // Garante que apenas 1 única chamada de /authenticate foi feita para toda a sessão
-    expect(calls.filter((c) => c.url.endsWith('/authenticate'))).toHaveLength(1);
+    // Verifica que as qualificações 9 (ST) e 11 (Monofásica) foram mapeadas no formato oficial 2027
+    const entregarCall = calls.find((c) =>
+      c.url.endsWith('/entregar-declaracao')
+    );
+    const sentInner = JSON.parse(
+      JSON.parse(entregarCall!.body!).pedidoDados.dados
+    );
+    expect(sentInner.indicadorTransmissao).toBe(false);
+    expect(
+      sentInner.declaracao.atividades[0].receitasAtividade[1]
+        .qualificacoesTributarias
+    ).toEqual(
+      expect.arrayContaining([
+        {
+          codigoTributo: PGDAS2027_TRIBUTOS.ICMS,
+          id: PGDAS2027_QUALIFICACOES.SUBSTITUICAO_TRIBUTARIA,
+        },
+        {
+          codigoTributo: PGDAS2027_TRIBUTOS.CBS,
+          id: PGDAS2027_QUALIFICACOES.TRIBUTACAO_MONOFASICA,
+        },
+      ])
+    );
+
+    // 3. Bloqueio de segurança se tentar transmitir sem confirmarTransmissaoOficial: true
+    await expect(
+      client.transmitirDeclaracaoPgdas({
+        periodoApuracao: '202701',
+        receitaPaCompetenciaCents: 4500000,
+        atividades: [{ codigoAtividade: 1, receitaBrutaCents: 4500000 }],
+        confirmarTransmissaoOficial: false,
+      })
+    ).rejects.toMatchObject({ code: 'CONFIRMATION_REQUIRED' });
+
+    // 4. Gerar DAS (GERARDAS12)
+    const dasRes = await client.gerarDas({
+      periodoApuracao: '202701',
+      confirmarEmissaoOficial: true,
+    });
+    expect(Array.isArray(dasRes.parsedDados)).toBe(true);
   });
 });

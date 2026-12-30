@@ -49,6 +49,7 @@ import type {
   SalesChannel,
 } from '@/lib/finance/types';
 import type { IfoodSyncSummary } from '@/lib/integrations/channels/ifood-sync-service';
+import { ReceitaIntegraPgdasCard } from './receita-integra-pgdas-card';
 
 interface IntegrationsTabProps {
   integrations: ChannelCredentialStatusView[];
@@ -838,6 +839,9 @@ export function IntegrationsTab({
           </div>
         </CardContent>
       </Card>
+
+      {/* Receita Federal — Simples Nacional / PGDAS-D 2027 (Receita Integra OAuth 2.0 sem .pfx) */}
+      <ReceitaIntegraPgdasCard />
 
       {/* Fechamento Manual & Importação CSV (Keeta, 99Food, iFood) */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">

@@ -1,6 +1,6 @@
 // ============================================================
 // GET & POST /api/finance/serpro/health
-// Diagnóstico de configuração e validação do handshake OAuth2 + mTLS SERPRO (Admin+)
+// Diagnóstico de configuração e teste do token OAuth 2.0 Receita Integra (PGDAS-D 2027) (Admin+)
 // ============================================================
 
 import { NextResponse } from 'next/server';
@@ -12,7 +12,6 @@ import {
 import { SerproAuthService } from '@/lib/integrations/serpro/mtls-auth';
 import { SerproError } from '@/lib/integrations/serpro/types';
 
-// Obrigatório Node.js Runtime na Vercel para suporte nativo a node:https / node:tls (mTLS)
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
@@ -46,11 +45,17 @@ export async function POST(request: Request) {
       forceRefresh: Boolean(body?.force_refresh),
     });
 
-    // NUNCA retorna accessToken ou jwtToken para o cliente
+    // NUNCA retorna accessToken ou jwtToken para o navegador
     return NextResponse.json({
       authenticated: true,
-      contrato: config.contrato,
-      roleType: config.roleType,
+      mode: config.mode,
+      requiresCertificate: config.mode === 'loja_serpro_mtls',
+      contrato: config.contrato ?? null,
+      authUrl: config.authUrl,
+      apiBaseUrl:
+        config.mode === 'receita_integra_2027'
+          ? config.pgdas2027BaseUrl
+          : config.gatewayBaseUrl,
       tokenType: tokenBundle.tokenType,
       hasAccessToken: Boolean(tokenBundle.accessToken),
       hasJwtToken: Boolean(tokenBundle.jwtToken),

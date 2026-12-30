@@ -1,5 +1,10 @@
 // ============================================================
-// SERPRO Integra Contador — OAuth2 + mTLS (Node.js HTTPS / TLS) & Server Token Cache
+// Autenticação OAuth 2.0 (Client Credentials):
+//   1. Modo Padrão `receita_integra_2027`: HTTPS padrão sem certificado `.pfx`
+//      POST https://api.receitafederal.gov.br/token
+//      Body: grant_type=client_credentials&client_id=...&client_secret=...
+//   2. Modo Legado `loja_serpro_mtls`: mTLS com certificado A1 + Basic Auth
+//      POST https://autenticacao.sapi.serpro.gov.br/authenticate
 // ============================================================
 
 import { createHash } from 'node:crypto';
@@ -13,7 +18,7 @@ import {
 } from './types';
 
 const TOKEN_EXPIRY_SAFETY_MARGIN_MS = 90_000; // Renova 90s antes de expirar
-const DEFAULT_TOKEN_TTL_SECONDS = 1_500; // 25 min caso expires_in não venha explícito
+const DEFAULT_TOKEN_TTL_SECONDS = 3_600; // 1 hora conforme documentação Receita Integra
 
 export interface SerproTransportRequest {
   url: string;
@@ -56,7 +61,7 @@ export function clearSerproTokenCache(): void {
 function decodeBase64BufferStrict(base64Input: string, label: string): Buffer {
   if (!base64Input || !/^[A-Za-z0-9+/=]+$/.test(base64Input)) {
     throw new SerproError(
-      `${label} não é uma string Base64 válida (verifique se não há espaços ou caracteres truncados).`,
+      `${label} não é uma string Base64 válida.`,
       'INVALID_CERT_BASE64',
       { httpStatus: 500 }
     );
@@ -64,7 +69,7 @@ function decodeBase64BufferStrict(base64Input: string, label: string): Buffer {
   const buf = Buffer.from(base64Input, 'base64');
   if (buf.byteLength < 64) {
     throw new SerproError(
-      `${label} decodificou apenas ${buf.byteLength} bytes — arquivo de certificado parece truncado ou vazio.`,
+      `${label} decodificou apenas ${buf.byteLength} bytes — certificado inválido ou truncado.`,
       'INVALID_CERT_BASE64',
       { httpStatus: 500 }
     );
@@ -72,10 +77,6 @@ function decodeBase64BufferStrict(base64Input: string, label: string): Buffer {
   return buf;
 }
 
-/**
- * Cria o contexto TLS mTLS nativo do Node.js (OpenSSL 3 — compatível com Vercel Node.js Runtime).
- * Suporta `.pfx` em Base64 (`SERPRO_CERT_PFX_BASE64`) e fallback opcional em PEM (`SERPRO_CERT_PEM_BASE64` + `SERPRO_KEY_PEM_BASE64`).
- */
 export function createSerproTlsContext(
   config: SerproEnvConfig
 ): tls.SecureContext {
@@ -119,7 +120,7 @@ export function createSerproTlsContext(
       /digital envelope routines::unsupported|RC2-40-CBC/i.test(msg)
     ) {
       throw new SerproError(
-        'O arquivo .pfx utiliza criptografia legada (RC2-40-CBC) desativada no OpenSSL 3 da Vercel/Node 20+. Re-exporte o .pfx via comando PowerShell X509Certificate2Collection fornecido no guia para atualizar o container sem alterar o certificado Soluti A1.',
+        'O arquivo .pfx utiliza cifra legada (RC2-40-CBC) incompatível com o OpenSSL 3.',
         'LEGACY_PFX_CIPHER',
         { httpStatus: 500 }
       );
@@ -129,14 +130,14 @@ export function createSerproTlsContext(
       /mac verify failure|bad decrypt|invalid password|passphrase/i.test(msg)
     ) {
       throw new SerproError(
-        'Senha do certificado digital Soluti A1 (SERPRO_CERT_PASSWORD) incorreta.',
+        'Senha do certificado digital A1 incorreta.',
         'INVALID_CERT_PASSWORD',
         { httpStatus: 400 }
       );
     }
 
     throw new SerproError(
-      `Falha ao carregar certificado mTLS A1 no OpenSSL: ${msg.slice(0, 200)}`,
+      `Falha ao carregar contexto TLS: ${msg.slice(0, 200)}`,
       'TLS_CONTEXT_ERROR',
       { httpStatus: 500 }
     );
@@ -154,7 +155,7 @@ export function createSerproHttpsAgent(config: SerproEnvConfig): https.Agent {
   });
 }
 
-export const defaultMtlsHttpsTransport: SerproTransportFn = (req) => {
+export const defaultHttpsTransport: SerproTransportFn = (req) => {
   assertServerOnlySerpro();
   return new Promise<SerproTransportResponse>((resolve, reject) => {
     const parsedUrl = new URL(req.url);
@@ -162,7 +163,7 @@ export const defaultMtlsHttpsTransport: SerproTransportFn = (req) => {
       req.body !== undefined ? Buffer.from(req.body, 'utf8') : undefined;
 
     const headers: Record<string, string> = {
-      'User-Agent': 'WACRM-Fiscal-Serpro/1.0 (Node.js; mTLS)',
+      'User-Agent': 'WACRM-ReceitaIntegra-PGDAS2027/1.0 (Node.js)',
       ...req.headers,
     };
     if (bodyBuffer && !headers['Content-Length']) {
@@ -177,7 +178,7 @@ export const defaultMtlsHttpsTransport: SerproTransportFn = (req) => {
         path: parsedUrl.pathname + parsedUrl.search,
         method: req.method,
         headers,
-        agent: req.agent,
+        ...(req.agent ? { agent: req.agent } : {}),
         timeout: req.timeoutMs,
       },
       (res) => {
@@ -197,7 +198,7 @@ export const defaultMtlsHttpsTransport: SerproTransportFn = (req) => {
     request.on('timeout', () => {
       request.destroy(
         new SerproError(
-          `Timeout de ${req.timeoutMs}ms aguardando resposta do SERPRO (${parsedUrl.pathname}).`,
+          `Timeout de ${req.timeoutMs}ms aguardando resposta de ${parsedUrl.hostname}${parsedUrl.pathname}.`,
           'NETWORK_TIMEOUT',
           { httpStatus: 504 }
         )
@@ -211,8 +212,8 @@ export const defaultMtlsHttpsTransport: SerproTransportFn = (req) => {
       }
       reject(
         new SerproError(
-          `Erro de conexão mTLS com o SERPRO (${parsedUrl.hostname}): ${err.message.slice(0, 200)}`,
-          'TLS_CONTEXT_ERROR',
+          `Erro de conexão HTTPS com ${parsedUrl.hostname}: ${err.message.slice(0, 200)}`,
+          'UPSTREAM_ERROR',
           { httpStatus: 502 }
         )
       );
@@ -237,7 +238,7 @@ function tryExtractJwtExpMs(jwt: string): number | null {
       return expSec * 1000;
     }
   } catch {
-    // ignora caso o token seja opaco
+    // token opaco
   }
   return null;
 }
@@ -255,12 +256,16 @@ export class SerproAuthService {
   constructor(config: SerproEnvConfig, options?: SerproAuthServiceOptions) {
     assertServerOnlySerpro();
     this.config = config;
-    this.transport = options?.transport ?? defaultMtlsHttpsTransport;
+    this.transport = options?.transport ?? defaultHttpsTransport;
     this.agent = options?.agent ?? null;
   }
 
   getOrCreateAgent(): https.Agent | undefined {
-    if (this.transport !== defaultMtlsHttpsTransport && !this.agent) {
+    // No modo Receita Integra 2027 (api.receitafederal.gov.br) NÃO há mTLS nem .pfx!
+    if (this.config.mode === 'receita_integra_2027') {
+      return undefined;
+    }
+    if (this.transport !== defaultHttpsTransport && !this.agent) {
       return undefined;
     }
     if (!this.agent) {
@@ -273,11 +278,11 @@ export class SerproAuthService {
     return createHash('sha256')
       .update(
         [
-          this.config.contrato,
+          this.config.mode,
+          this.config.authUrl,
+          this.config.contrato ?? '',
           this.config.consumerKey,
-          this.config.roleType,
           this.config.certPfxBase64.slice(0, 64),
-          this.config.certPemBase64?.slice(0, 64) ?? '',
         ].join('|')
       )
       .digest('hex');
@@ -329,21 +334,40 @@ export class SerproAuthService {
     cacheKey: string,
     nowMs: number
   ): Promise<SerproAuthTokenBundle> {
-    const basicCredentials = Buffer.from(
-      `${this.config.consumerKey}:${this.config.consumerSecret}`,
-      'utf8'
-    ).toString('base64');
+    const isReceitaIntegra = this.config.mode === 'receita_integra_2027';
+
+    // Conforme documentação oficial https://docs-integrarfb.estaleiro.serpro.gov.br/gerando_credenciais/:
+    // POST https://api.receitafederal.gov.br/token
+    // Content-Type: application/x-www-form-urlencoded
+    // grant_type=client_credentials&client_id=...&client_secret=...
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Accept: 'application/json',
+    };
+
+    let body: string;
+    if (isReceitaIntegra) {
+      const form = new URLSearchParams({
+        grant_type: 'client_credentials',
+        client_id: this.config.consumerKey,
+        client_secret: this.config.consumerSecret,
+      });
+      body = form.toString();
+    } else {
+      const basicCredentials = Buffer.from(
+        `${this.config.consumerKey}:${this.config.consumerSecret}`,
+        'utf8'
+      ).toString('base64');
+      headers.Authorization = `Basic ${basicCredentials}`;
+      headers['Role-Type'] = this.config.roleType;
+      body = 'grant_type=client_credentials';
+    }
 
     const res = await this.transport({
       url: this.config.authUrl,
       method: 'POST',
-      headers: {
-        Authorization: `Basic ${basicCredentials}`,
-        'Role-Type': this.config.roleType,
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Accept: 'application/json',
-      },
-      body: 'grant_type=client_credentials',
+      headers,
+      body,
       timeoutMs: this.config.requestTimeoutMs,
       agent: this.getOrCreateAgent(),
     });
@@ -366,7 +390,7 @@ export class SerproAuthService {
         }
       }
       throw new SerproError(
-        `Falha na autenticação OAuth2 + mTLS do SERPRO Integra Contador (Contrato ${this.config.contrato}): ${safeDetail}`,
+        `Falha ao obter token OAuth 2.0 (${isReceitaIntegra ? 'Receita Integra / api.receitafederal.gov.br' : `SERPRO Contrato ${this.config.contrato}`}): ${safeDetail}`,
         'AUTH_FAILED',
         {
           httpStatus: res.status === 401 || res.status === 403 ? 401 : 502,
@@ -379,7 +403,7 @@ export class SerproAuthService {
       parsed = JSON.parse(res.bodyText) as Record<string, unknown>;
     } catch {
       throw new SerproError(
-        'Resposta inválida (não-JSON) recebida do endpoint /authenticate do SERPRO.',
+        'Resposta inválida (não-JSON) recebida do servidor de autenticação.',
         'AUTH_FAILED',
         { httpStatus: 502 }
       );
@@ -391,9 +415,9 @@ export class SerproAuthService {
     ).trim();
     const tokenType = String(parsed.token_type ?? 'Bearer').trim() || 'Bearer';
 
-    if (!accessToken || !jwtToken) {
+    if (!accessToken) {
       throw new SerproError(
-        'Endpoint /authenticate do SERPRO não retornou access_token / jwt_token.',
+        'O endpoint de autenticação não retornou access_token.',
         'AUTH_FAILED',
         { httpStatus: 502 }
       );
@@ -407,7 +431,7 @@ export class SerproAuthService {
 
     const ttlExpiresAtMs = nowMs + expiresInSeconds * 1000;
     const jwtExpMs =
-      tryExtractJwtExpMs(jwtToken) ?? tryExtractJwtExpMs(accessToken);
+      tryExtractJwtExpMs(accessToken) ?? tryExtractJwtExpMs(jwtToken);
     const expiresAtMs =
       jwtExpMs && jwtExpMs > nowMs
         ? Math.min(ttlExpiresAtMs, jwtExpMs)

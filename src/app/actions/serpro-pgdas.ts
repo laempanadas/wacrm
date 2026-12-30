@@ -1,9 +1,7 @@
 'use server';
 
 // ============================================================
-// Server Actions Protegidas — SERPRO Integra Contador & PGDAS-D 2027 (Admin+)
-// Cada Server Action valida autenticação e role ('admin' / 'owner') no servidor
-// e nunca retorna tokens ou chaves privadas ao cliente.
+// Server Actions Protegidas — Receita Integra PGDAS-D 2027 (Admin+)
 // ============================================================
 
 import { requireRole } from '@/lib/auth/account';
@@ -14,7 +12,7 @@ import {
 import { SerproAuthService } from '@/lib/integrations/serpro/mtls-auth';
 import { SerproPgdasClient } from '@/lib/integrations/serpro/pgdas-client';
 import type {
-  PgdasConsultarDeclaracoesInput,
+  PgdasConsultarDeclaracaoReciboInput,
   PgdasGerarDasInput,
   PgdasTransmitirDeclaracaoInput,
   SerproConfigDiagnostic,
@@ -27,14 +25,7 @@ export async function checkSerproHealthAction(): Promise<SerproConfigDiagnostic>
 
 export async function testSerproAuthHandshakeAction(options?: {
   forceRefresh?: boolean;
-}): Promise<{
-  authenticated: true;
-  contrato: string;
-  fromCache: boolean;
-  expiresAtIso: string;
-  hasJwtToken: boolean;
-  serverRegion: string;
-}> {
+}) {
   await requireRole('admin');
   const config = loadSerproConfigFromEnv();
   const authService = new SerproAuthService(config);
@@ -43,25 +34,45 @@ export async function testSerproAuthHandshakeAction(options?: {
   });
 
   return {
-    authenticated: true,
-    contrato: config.contrato,
+    authenticated: true as const,
+    mode: config.mode,
+    requiresCertificate: config.mode === 'loja_serpro_mtls',
     fromCache: bundle.fromCache,
     expiresAtIso: bundle.expiresAtIso,
-    hasJwtToken: Boolean(bundle.jwtToken),
     serverRegion: process.env.VERCEL_REGION ?? 'local',
   };
 }
 
-export async function consultarPgdasDeclaracoesAction(
-  input: PgdasConsultarDeclaracoesInput
+export async function consultarDeclaracaoRecibo2027Action(
+  input: PgdasConsultarDeclaracaoReciboInput
 ) {
   await requireRole('admin');
   const config = loadSerproConfigFromEnv();
   const client = new SerproPgdasClient(config);
-  const res = await client.consultarDeclaracoes(input);
+  const res = await client.consultarDeclaracaoRecibo2027(input);
 
   return {
     ok: true as const,
+    mensagens: res.mensagens,
+    responseId: res.responseId,
+    data: res.parsedDados,
+  };
+}
+
+export async function calcularPgdas2027SemTransmitirAction(
+  input: Omit<
+    PgdasTransmitirDeclaracaoInput,
+    'confirmarTransmissaoOficial' | 'indicadorTransmissao'
+  >
+) {
+  await requireRole('admin');
+  const config = loadSerproConfigFromEnv();
+  const client = new SerproPgdasClient(config);
+  const res = await client.calcularValoresDevidosSemTransmitir(input);
+
+  return {
+    ok: true as const,
+    transmitted: false as const,
     mensagens: res.mensagens,
     responseId: res.responseId,
     data: res.parsedDados,
@@ -78,6 +89,7 @@ export async function transmitirDeclaracaoPgdas2027Action(
 
   return {
     ok: true as const,
+    transmitted: true as const,
     mensagens: res.mensagens,
     responseId: res.responseId,
     data: res.parsedDados,
