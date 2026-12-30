@@ -448,9 +448,22 @@ export class SerproPgdasClient {
       const envelopeStatus = Number(rawObj.status ?? res.status) || res.status;
 
       if (res.status < 200 || res.status >= 300 || envelopeStatus >= 400) {
+        const rawMessage =
+          typeof rawObj.message === 'string' ? rawObj.message : '';
+        if (
+          res.status === 404 &&
+          /no Route matched with those values/i.test(rawMessage)
+        ) {
+          throw new SerproError(
+            'A Receita Federal ainda não ativou a rota /pgdasd2027/v1 no gateway oficial (HTTP 404 no Kong da RFB). Conforme a documentação do Receita Integra, a liberação dos serviços do PGDAS-D 2027 está prevista para Janeiro/2027 (competência 202701). Suas chaves OAuth 2.0 já estão válidas e prontas!',
+            'UPSTREAM_ERROR',
+            { httpStatus: 503, responseId }
+          );
+        }
+
         const msgSummary =
           mensagens.map((m) => `[${m.codigo}] ${m.texto}`).join(' | ') ||
-          (typeof rawObj.message === 'string' ? rawObj.message : '') ||
+          rawMessage ||
           `HTTP ${res.status}`;
         throw new SerproError(
           `Receita Federal recusou ${params.pedidoDados.idSistema}/${params.pedidoDados.idServico}: ${msgSummary.slice(0, 320)}`,

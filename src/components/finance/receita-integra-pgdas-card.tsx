@@ -81,6 +81,10 @@ export function ReceitaIntegraPgdasCard() {
   const [tokenVerifiedUntil, setTokenVerifiedUntil] = useState<string | null>(
     null
   );
+  const [tokenStatusBanner, setTokenStatusBanner] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
 
   // Campos de apuração / simulação PGDAS-D 2027
   const [periodoApuracao, setPeriodoApuracao] = useState('202701');
@@ -124,6 +128,7 @@ export function ReceitaIntegraPgdasCard() {
 
   const handleTestToken = async () => {
     setTestingToken(true);
+    setTokenStatusBanner(null);
     try {
       const res = await fetch('/api/finance/serpro/health', {
         method: 'POST',
@@ -132,18 +137,24 @@ export function ReceitaIntegraPgdasCard() {
       });
       const json = await res.json();
       if (!res.ok || !json.authenticated) {
-        toast.error(
-          json.error || 'Falha ao obter token OAuth 2.0 na Receita Federal.'
-        );
+        const errText =
+          json.error || 'Falha ao obter token OAuth 2.0 na Receita Federal.';
+        setTokenStatusBanner({ ok: false, text: errText });
+        toast.error(errText);
         return;
       }
       setTokenVerifiedUntil(json.expiresAtIso ?? null);
-      toast.success(
-        `Token OAuth 2.0 da Receita Federal validado com sucesso [${json.serverRegion ?? 'local'}]!`
-      );
+      const expLabel = json.expiresAtIso
+        ? new Date(json.expiresAtIso).toLocaleTimeString('pt-BR')
+        : '1h';
+      const okMsg = `Conectado com sucesso em api.receitafederal.gov.br [${json.serverRegion ?? 'local'}]! Token Bearer ativo até ${expLabel} (${json.fromCache ? 'em cache' : 'novo token emitido'}).`;
+      setTokenStatusBanner({ ok: true, text: okMsg });
+      toast.success(okMsg);
       void loadHealth();
     } catch {
-      toast.error('Erro de conexão ao testar token da Receita Federal.');
+      const netMsg = 'Erro de conexão ao testar token da Receita Federal.';
+      setTokenStatusBanner({ ok: false, text: netMsg });
+      toast.error(netMsg);
     } finally {
       setTestingToken(false);
     }
@@ -433,6 +444,18 @@ export function ReceitaIntegraPgdasCard() {
       </CardHeader>
 
       <CardContent className="space-y-4">
+        {tokenStatusBanner && (
+          <div
+            className={`rounded-lg border p-3 text-xs ${
+              tokenStatusBanner.ok
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                : 'border-destructive/40 bg-destructive/10 text-destructive'
+            }`}
+          >
+            {tokenStatusBanner.text}
+          </div>
+        )}
+
         {diag && !diag.configured && (
           <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
             <p className="font-semibold text-amber-400">

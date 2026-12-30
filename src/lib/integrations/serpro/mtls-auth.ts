@@ -155,8 +155,54 @@ export function createSerproHttpsAgent(config: SerproEnvConfig): https.Agent {
   });
 }
 
-export const defaultHttpsTransport: SerproTransportFn = (req) => {
+export const defaultHttpsTransport: SerproTransportFn = async (req) => {
   assertServerOnlySerpro();
+
+  // Sem agente mTLS (modo Receita Integra 2027 — api.receitafederal.gov.br):
+  // usa globalThis.fetch (Undici / ALPN HTTP2+TLS1.3), evitando stalls do node:https.request no WAF do SERPRO.
+  if (!req.agent) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), req.timeoutMs);
+    try {
+      const res = await globalThis.fetch(req.url, {
+        method: req.method,
+        headers: req.headers,
+        body: req.body,
+        signal: controller.signal,
+      });
+      const bodyText = await res.text();
+      const outHeaders: Record<string, string> = {};
+      res.headers.forEach((val, key) => {
+        outHeaders[key.toLowerCase()] = val;
+      });
+      return {
+        status: res.status,
+        headers: outHeaders,
+        bodyText,
+      };
+    } catch (err) {
+      const isAbort =
+        (err instanceof Error && err.name === 'AbortError') ||
+        /aborted|timeout/i.test(String((err as { message?: string })?.message));
+      if (isAbort) {
+        throw new SerproError(
+          `Timeout de ${req.timeoutMs}ms aguardando resposta de ${req.url}.`,
+          'NETWORK_TIMEOUT',
+          { httpStatus: 504 }
+        );
+      }
+      throw new SerproError(
+        `Erro de conexão HTTPS com a Receita Federal: ${
+          err instanceof Error ? err.message.slice(0, 200) : 'falha de rede'
+        }`,
+        'UPSTREAM_ERROR',
+        { httpStatus: 502 }
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   return new Promise<SerproTransportResponse>((resolve, reject) => {
     const parsedUrl = new URL(req.url);
     const bodyBuffer =

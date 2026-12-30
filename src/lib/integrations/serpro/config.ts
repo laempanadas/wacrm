@@ -147,12 +147,16 @@ export function loadSerproConfigFromEnv(
 
   const mode = detectProviderMode(env);
 
-  // Aceita tanto RECEITA_INTEGRA_CLIENT_ID/SECRET quanto SERPRO_CONSUMER_KEY/SECRET!
+  // Aceita RECEITA_INTEGRA_*, RECEITA_* ou SERPRO_CLIENT_ID / SERPRO_CONSUMER_KEY!
   const clientId =
     sanitizeEnvValue(env.RECEITA_INTEGRA_CLIENT_ID) ||
+    sanitizeEnvValue(env.RECEITA_CLIENT_ID) ||
+    sanitizeEnvValue(env.SERPRO_CLIENT_ID) ||
     sanitizeEnvValue(env.SERPRO_CONSUMER_KEY);
   const clientSecret =
     sanitizeEnvValue(env.RECEITA_INTEGRA_CLIENT_SECRET) ||
+    sanitizeEnvValue(env.RECEITA_CLIENT_SECRET) ||
+    sanitizeEnvValue(env.SERPRO_CLIENT_SECRET) ||
     sanitizeEnvValue(env.SERPRO_CONSUMER_SECRET);
 
   const contrato = sanitizeEnvValue(env.SERPRO_CONTRATO) || undefined;
@@ -197,6 +201,8 @@ export function loadSerproConfigFromEnv(
 
   const rawCnpjContribuinte =
     onlyDigits(env.RECEITA_INTEGRA_CNPJ) ||
+    onlyDigits(env.RECEITA_CNPJ) ||
+    onlyDigits(env.SERPRO_CNPJ) ||
     onlyDigits(env.SERPRO_CNPJ_CONTRIBUINTE) ||
     onlyDigits(env.SERPRO_CNPJ_CONTRATANTE);
 
@@ -293,10 +299,14 @@ export function getSerproConfigDiagnostic(
 
   const hasClientId = Boolean(
     sanitizeEnvValue(env.RECEITA_INTEGRA_CLIENT_ID) ||
+      sanitizeEnvValue(env.RECEITA_CLIENT_ID) ||
+      sanitizeEnvValue(env.SERPRO_CLIENT_ID) ||
       sanitizeEnvValue(env.SERPRO_CONSUMER_KEY)
   );
   const hasClientSecret = Boolean(
     sanitizeEnvValue(env.RECEITA_INTEGRA_CLIENT_SECRET) ||
+      sanitizeEnvValue(env.RECEITA_CLIENT_SECRET) ||
+      sanitizeEnvValue(env.SERPRO_CLIENT_SECRET) ||
       sanitizeEnvValue(env.SERPRO_CONSUMER_SECRET)
   );
 
@@ -310,6 +320,8 @@ export function getSerproConfigDiagnostic(
 
   const cnpjContribuinte =
     onlyDigits(env.RECEITA_INTEGRA_CNPJ) ||
+    onlyDigits(env.RECEITA_CNPJ) ||
+    onlyDigits(env.SERPRO_CNPJ) ||
     onlyDigits(env.SERPRO_CNPJ_CONTRIBUINTE) ||
     onlyDigits(env.SERPRO_CNPJ_CONTRATANTE) ||
     null;
